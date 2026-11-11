@@ -289,23 +289,27 @@ export default class Engine {
     logger.debug('[Engine.loadChannels]', `[${Object.keys(this.channels).join(',')}]`);
   }
 
+  // connects a single configured mcp server (spawn + initialize)
+  async loadMcp(id: string, config: Config['mcps'][string]) {
+    try {
+      if (this.mcps[id]) return;
+      const mcp = new Mcp(this, id, config);
+      await mcp.load();
+      this.mcps[id] = mcp;
+
+      logger.info('[Engine.loadMcp]', `mcp "${id}" + [${Object.keys(mcp.tools).join(',')}]`);
+    } catch (err) {
+      logger.error('[Engine.loadMcp]', `failed to connect mcp "${id}":`, err);
+    }
+  }
+
   // connects the configured mcp servers (spawn + initialize)
   async loadMcps() {
     logger.debug('[Engine.loadMcps]', 'loading mcps...');
 
     for (const [id, config] of Object.entries(this.config.mcps || {})) {
       if (!config.enabled) continue;
-
-      try {
-        if (this.mcps[id]) continue;
-        const mcp = new Mcp(this, id, config);
-        await mcp.load();
-        this.mcps[id] = mcp;
-
-        logger.info('[Engine.loadMcps]', `mcp "${id}" + [${Object.keys(mcp.tools).join(',')}]`);
-      } catch (err) {
-        logger.error('[Engine.loadMcps]', `failed to connect mcp "${id}":`, err);
-      }
+      await this.loadMcp(id, config);
     }
 
     logger.debug('[Engine.loadMcps]', 'mcps:', `[${Object.keys(this.mcps).join(',')}]`);
@@ -714,7 +718,28 @@ export default class Engine {
       logger.info('[Engine.execMonitor]', `  - input: ${task.input?.slice(0, 32)}`);
       logger.info('[Engine.execMonitor]', `  - schedule: ${task.schedule}ms`);
     }
-    
+
+    // check mcp servers: ping each connection, reload the ones that fail
+    logger.info('[Engine.execMonitor]', `mcps:`);
+    for (const [mcpId, config] of Object.entries(this.config.mcps || {})) {
+      if (!config.enabled) continue;
+
+      const mcp = this.mcps[mcpId];
+      const alive = mcp ? await mcp.ping() : false;
+
+      logger.info('[Engine.execMonitor]', `  ${mcpId}:`);
+      logger.info('[Engine.execMonitor]', `  - tools: ${mcp ? Object.keys(mcp.tools).length : 0}`);
+      logger.info('[Engine.execMonitor]', `  - status: ${alive ? 'online' : 'offline'}`);
+
+      if (alive) continue;
+
+      // drop the dead connection (expired session, dead process) and
+      // reconnect only this mcp
+      logger.warn('[Engine.execMonitor]', `mcp "${mcpId}" is offline, reloading`);
+      if (mcp) await this.dropMcp(mcpId);
+      await this.loadMcp(mcpId, config);
+    }
+
     // re-schedule next execution
     task.timeout = setTimeout(this.execMonitor.bind(this), task.schedule, taskId);
   }

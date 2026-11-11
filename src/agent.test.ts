@@ -1,10 +1,11 @@
 import { test, expect } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { Channel, ChannelMeta, Config, Model, Chat, Reply, Message, Tool, ToolMeta } from './types.js';
 import { Agent } from './agent.js';
 import EndChatTool from './tools/end_chat.js';
+import RememberTool from './tools/remember.js';
 import GetDateTool from './tools/get_date.js';
 import ReadFileTool from './tools/read_file.js';
 import WebSearchTool from './tools/web_search.js';
@@ -172,7 +173,7 @@ function buildTestEngine(opts?: {
 }
 
 function chatWith(messages: Chat['messages']): Chat {
-  return { id: 'c', thinking: false, messages, updated: Date.now() };
+  return { id: 'c', thinking: false, messages, call: 'auto', updated: Date.now() };
 }
 
 // ==================== sendChat (AI loop) tests ====================
@@ -834,10 +835,12 @@ test('makeChat seeds only the identity', () => {
 
 test('makeChat renders a memory block when memory notes exist', () => {
   const engine = mockEngine();
-  const mem = join(engine.work, 'memories', 'marvin');
+  const mem = join(engine.work, 'agents', 'marvin');
   mkdirSync(mem, { recursive: true });
-  writeFileSync(join(mem, 'prefs.md'), 'Prefers concise answers');
-  writeFileSync(join(mem, 'goals.md'), 'Ship marvin 1.0');
+  writeFileSync(join(mem, 'memories.json'), JSON.stringify([
+    { timestamp: 1, note: 'Prefers concise answers' },
+    { timestamp: 2, note: 'Ship marvin 1.0' },
+  ]));
 
   const agent = new Agent(engine, { id: 'marvin', memory: true, identity: '' });
 
@@ -845,8 +848,8 @@ test('makeChat renders a memory block when memory notes exist', () => {
   const prompt = chat.messages[0]!.content as string;
 
   expect(prompt).toContain('## Memory');
-  expect(prompt).toContain('prefs: Prefers concise answers');
-  expect(prompt).toContain('goals: Ship marvin 1.0');
+  expect(prompt).toContain('Prefers concise answers');
+  expect(prompt).toContain('Ship marvin 1.0');
   expect(prompt).toContain('\n\n---');
   expect(prompt).not.toContain('## Tools');
   rmSync(engine.work, { recursive: true, force: true });
@@ -946,7 +949,7 @@ test('execTool falls back to engine tools for unknown tools', async () => {
   rmSync(engine.work, { recursive: true, force: true });
 
   const chat = agent.loadChat('chat-1');
-  const result = await agent.execTool('mock_tool', {}, chat);
+  const result = await agent.callTool('mock_tool', {}, chat);
   expect(result).toEqual({ result: 'tool output' });
 });
 
@@ -964,4 +967,159 @@ test('selectAgentTools always includes control and picked groups only', () => {
 
   // unknown groups are skipped
   expect(Object.keys(engine.pickTools(['nope'])).sort()).toEqual(['end_chat']);
+});
+
+// ==================== sendTool / auto-memorize tests ====================
+
+/** A Model that returns queued replies in order (for loop + forced-tool flows). */
+class QueueModel extends Model {
+  enabled = true;
+  default = true;
+  provider = 'openai' as const;
+  model = 'queue';
+  baseUrl = '';
+  apiKey = '';
+  temperature = 0.7;
+  topP = 0.95;
+  topK = 40;
+  maxTokens = 8192;
+  n = 1;
+  userId = 'test';
+  reasoning = 'high';
+  callCount = 0;
+  constructor(engine: Engine, private queue: Reply[]) { super(engine, {}); }
+  async sendChat(_chat: Chat): Promise<Reply> {
+    this.callCount++;
+    return this.queue[Math.min(this.callCount - 1, this.queue.length - 1)]!;
+  }
+}
+
+function rememberReply(content: string): Reply {
+  return {
+    id: 'reply-remember',
+    stop: false,
+    finish: 'tool_calls',
+    usage: { completion: 5, prompt: 10 },
+    message: {
+      role: 'assistant',
+      content: '',
+      tools: [{ id: 'r1', name: 'remember', arguments: { content } }],
+    },
+  } as Reply;
+}
+
+function stopReply(content: string): Reply {
+  return {
+    id: 'reply-stop',
+    stop: true,
+    finish: 'stop',
+    usage: { completion: 5, prompt: 10 },
+    message: { role: 'assistant', content },
+  } as Reply;
+}
+
+function memoriesFile(engine: Engine, agentId: string): string {
+  return join(engine.work, 'agents', agentId, 'memories.json');
+}
+
+test('sendTool executes a forced remember call and saves memory without polluting the chat', async () => {
+  const engine = buildTestEngine();
+  const agent = engine.agents['marvin']!;
+  engine.tools['remember'] = new RememberTool(engine);
+  agent.tools['remember'] = engine.tools['remember']!;
+  engine.config.settings.memory = true;
+  (engine.models['mock.model'] as MockModel).setReply(rememberReply('likes cats'));
+
+  const chat = agent.loadChat('mem-1');
+  const before = chat.messages.length;
+  const ok = await agent.sendTool('mem-1', 'remember');
+
+  expect(ok).toBe(true);
+  const entries = JSON.parse(readFileSync(memoriesFile(engine, 'marvin'), 'utf-8'));
+  expect(entries.length).toBe(1);
+  expect(entries[0].note).toBe('likes cats');
+  expect(typeof entries[0].timestamp).toBe('number');
+  // forked chat: the saved transcript is untouched
+  expect(chat.messages.length).toBe(before);
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('sendTool returns false when the model makes no remember call', async () => {
+  const engine = buildTestEngine();
+  const agent = engine.agents['marvin']!;
+  engine.tools['remember'] = new RememberTool(engine);
+  agent.tools['remember'] = engine.tools['remember']!;
+  engine.config.settings.memory = true;
+  (engine.models['mock.model'] as MockModel).setReply(stopReply('nothing to save'));
+
+  agent.loadChat('mem-2');
+  const ok = await agent.sendTool('mem-2', 'remember');
+
+  expect(ok).toBe(false);
+  expect(existsSync(memoriesFile(engine, 'marvin'))).toBe(false);
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('sendTool returns false when memory is disabled', async () => {
+  const engine = buildTestEngine();
+  const agent = engine.agents['marvin']!;
+  engine.tools['remember'] = new RememberTool(engine);
+  agent.tools['remember'] = engine.tools['remember']!;
+
+  agent.loadChat('mem-3');
+  const ok = await agent.sendTool('mem-3', 'remember');
+
+  expect(ok).toBe(false);
+  expect((engine.models['mock.model'] as MockModel).callCount).toBe(0);
+  expect(existsSync(memoriesFile(engine, 'marvin'))).toBe(false);
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('sendTool returns false when the remember tool is not installed', async () => {
+  const engine = buildTestEngine();
+  const agent = engine.agents['marvin']!;
+  engine.config.settings.memory = true;
+
+  agent.loadChat('mem-4');
+  const ok = await agent.sendTool('mem-4', 'remember');
+
+  expect(ok).toBe(false);
+  expect((engine.models['mock.model'] as MockModel).callCount).toBe(0);
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('sendChat auto-memorizes when memory is enabled', async () => {
+  const engine = buildTestEngine();
+  const agent = engine.agents['marvin']!;
+  engine.tools['remember'] = new RememberTool(engine);
+  agent.tools['remember'] = engine.tools['remember']!;
+  engine.config.settings.memory = true;
+  const queue = new QueueModel(engine, [stopReply('done'), rememberReply('user likes tea')]);
+  agent.model = queue;
+  engine.models['mock.model'] = queue;
+
+  const result = await agent.sendChat('auto-1', 'hello');
+
+  expect(result.content).toBe('done');
+  expect(queue.callCount).toBe(2);
+  const entries = JSON.parse(readFileSync(memoriesFile(engine, 'marvin'), 'utf-8'));
+  expect(entries.length).toBe(1);
+  expect(entries[0].note).toBe('user likes tea');
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('sendChat skips auto-memorize when memory is disabled', async () => {
+  const engine = buildTestEngine();
+  const agent = engine.agents['marvin']!;
+  engine.tools['remember'] = new RememberTool(engine);
+  agent.tools['remember'] = engine.tools['remember']!;
+  engine.config.settings.memory = false;
+  agent.memory = false;
+  (engine.models['mock.model'] as MockModel).setReply(stopReply('done'));
+
+  await agent.sendChat('auto-2', 'hello');
+
+  expect((engine.models['mock.model'] as MockModel).callCount).toBe(1);
+  expect(existsSync(memoriesFile(engine, 'marvin'))).toBe(false);
+  rmSync(engine.work, { recursive: true, force: true });
 });

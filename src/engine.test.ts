@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import Engine from './engine.js';
+import { Mcp } from './mcp.js';
 import { Logger } from './logger.js';
 import { Chat, Config, Task } from './types.js';
 import { Agent } from './agent.js';
@@ -24,7 +25,7 @@ function buildEngine(): Engine {
 }
 
 function chatWith(messages: Chat['messages']): Chat {
-  return { id: 'c', thinking: false, messages, updated: Date.now() };
+  return { id: 'c', thinking: false, messages, call: 'auto', updated: Date.now() };
 }
 
 test('execSweep removes chats idle longer than the TTL and reschedules', async () => {
@@ -89,5 +90,110 @@ test('loadModels defaults missing provider to openai', async () => {
   };
   await engine.loadModels();
   expect(engine.models['mystery']?.provider).toBe('openai');
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+// mcp stubs: `ping` decides the health check, `drop` avoids spawning anything
+class DeadMcp extends Mcp {
+  public override async ping(): Promise<boolean> {
+    return false;
+  }
+
+  public override async drop(): Promise<void> {}
+}
+
+class AliveMcp extends Mcp {
+  public override async ping(): Promise<boolean> {
+    return true;
+  }
+}
+
+test('execMonitor drops and reloads an mcp whose ping fails', async () => {
+  const engine = buildEngine();
+  engine.state = 'exec';
+  engine.config.mcps = {
+    dead: { enabled: true, command: process.execPath, args: [] },
+  };
+  engine.mcps['dead'] = new DeadMcp(engine, 'dead', engine.config.mcps['dead']!);
+  engine.tasks['monitor'] = {
+    id: 'monitor',
+    enabled: true,
+    type: 'monitor',
+    schedule: 60 * 60 * 1000,
+    timeout: null,
+  };
+
+  const reloaded: string[] = [];
+  engine.loadMcp = async (id) => { reloaded.push(id); };
+
+  await engine.execMonitor('monitor');
+
+  // the dead connection was dropped, then only that mcp was reloaded
+  expect(engine.mcps['dead']).toBeUndefined();
+  expect(reloaded).toEqual(['dead']);
+
+  const task = engine.tasks['monitor']!;
+  expect(task.timeout).not.toBeNull();
+  clearTimeout(task.timeout!);
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('execMonitor leaves a healthy mcp connected', async () => {
+  const engine = buildEngine();
+  engine.state = 'exec';
+  engine.config.mcps = {
+    alive: { enabled: true, command: process.execPath, args: [] },
+  };
+  const mcp = new AliveMcp(engine, 'alive', engine.config.mcps['alive']!);
+  engine.mcps['alive'] = mcp;
+  engine.tasks['monitor'] = {
+    id: 'monitor',
+    enabled: true,
+    type: 'monitor',
+    schedule: 60 * 60 * 1000,
+    timeout: null,
+  };
+
+  const reloaded: string[] = [];
+  engine.loadMcp = async (id) => { reloaded.push(id); };
+
+  await engine.execMonitor('monitor');
+
+  expect(engine.mcps['alive']).toBe(mcp);
+  expect(reloaded).toEqual([]);
+
+  const task = engine.tasks['monitor']!;
+  expect(task.timeout).not.toBeNull();
+  clearTimeout(task.timeout!);
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('execMonitor reloads only the mcp that fails its ping', async () => {
+  const engine = buildEngine();
+  engine.state = 'exec';
+  engine.config.mcps = {
+    alive: { enabled: true, command: process.execPath, args: [] },
+    dead: { enabled: true, command: process.execPath, args: [] },
+  };
+  engine.mcps['alive'] = new AliveMcp(engine, 'alive', engine.config.mcps['alive']!);
+  engine.mcps['dead'] = new DeadMcp(engine, 'dead', engine.config.mcps['dead']!);
+  engine.tasks['monitor'] = {
+    id: 'monitor',
+    enabled: true,
+    type: 'monitor',
+    schedule: 60 * 60 * 1000,
+    timeout: null,
+  };
+
+  const reloaded: string[] = [];
+  engine.loadMcp = async (id) => { reloaded.push(id); };
+
+  await engine.execMonitor('monitor');
+
+  expect(reloaded).toEqual(['dead']);
+
+  const task = engine.tasks['monitor']!;
+  expect(task.timeout).not.toBeNull();
+  clearTimeout(task.timeout!);
   rmSync(engine.work, { recursive: true, force: true });
 });

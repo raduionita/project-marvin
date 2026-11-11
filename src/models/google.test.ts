@@ -22,6 +22,7 @@ function mockChat(): Chat {
       { role: 'system', content: 'You are helpful.' },
       { role: 'user', content: 'hi' },
     ],
+    call: 'auto',
   };
 }
 

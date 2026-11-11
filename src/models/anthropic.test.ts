@@ -19,6 +19,7 @@ function mockChat(): Chat {
     id: 'test-chat',
     thinking: false,
     messages: [{ role: 'user', content: 'hi' }],
+    call: 'auto',
   };
 }
 

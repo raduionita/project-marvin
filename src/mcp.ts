@@ -116,6 +116,25 @@ export class Mcp {
     this.isLoaded = false;
   }
 
+  // verify the connection is still alive (the server may have died or the
+  // session may have expired). never throws: callers reload on false.
+  async ping(): Promise<boolean> {
+    logger.debug(`[Mcp.ping]`, this.id);
+
+    if (!this.isLoaded || !this.client) {
+      logger.warn(`[Mcp.ping]`, this.id, 'not connected');
+      return false;
+    }
+
+    try {
+      await this.client.ping({ timeout: constants.MCP_PING_TIMEOUT_MS });
+      return true;
+    } catch (err) {
+      logger.warn(`[Mcp.ping]`, this.id, 'failed:', (err as Error).message);
+      return false;
+    }
+  }
+
   // call a tool by its sanitized name, returning the flattened result content.
   async call(name: string, args: { [key: string]: any } = {}): Promise<{ results: {[key: string]: any}[] }> {
     logger.debug(`[Mcp.call]`, this.id, name, JSON.stringify(args).slice(0, 128));

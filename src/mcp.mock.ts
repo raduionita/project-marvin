@@ -33,6 +33,10 @@ rl.on('line', (line) => {
       });
       break;
 
+    case 'ping':
+      write({ jsonrpc: '2.0', id: msg.id, result: {} });
+      break;
+
     case 'tools/list':
       write({
         jsonrpc: '2.0',

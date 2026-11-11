@@ -12,7 +12,7 @@ A general-purpose AI assistant daemon: agents run scheduled tasks, each task see
 - `src/engine.ts` - the core `Engine` class: config + workspace (`~/.marvin`), the AI loop (`sendChat`), agent/task scheduling (`execMonitor`/`execSweep`/`execInput`), tool dispatch (`execTool`), chat cache (chatId -> Chat), and system prompt assembly.
 - `src/types.ts` - all core interfaces: `Command`, `Config`, `Channel`, `Tool`, `Model`, `Agent`, `System`, `Task`, `Message`, `Reply`, `Chat`, `Skill`, `ToolMeta`, `Schema`. Almost every class is an `abstract class` with a `meta` (name/description) and `load()`/`drop()` lifecycle. The base classes `Command`, `System`, `Tool`, `Channel`, `Model` all expose a public `logger` field that points to the shared singleton from `./logger.js` — they do NOT take a `logger` constructor argument. Constructor signatures: `Command(engine, args, deamon=false)`, `System(engine)`, `Tool(engine)`, `Channel(engine)`, `Model(engine, config)`.
 - `src/commands/` - one file per CLI command (`add`, `enable`, `reload`, `serve`, ...), each exporting a `default` class extending `Command` with `exec()`.
-- `src/tools/` - built-in executable actions (`web_search`, `get_date`, `read_file`, `memory`, ...). `end_chat` is special: calling it stops the AI loop.
+- `src/tools/` - built-in executable actions (`web_search`, `get_date`, `read_file`, `remember`, ...). `end_chat` is special: calling it stops the AI loop.
 - `src/models/` - one file per provider (`openai`, `anthropic`, `deepseek`, `lmstudio`, `fallback`), each exporting a `default` class extending `Model` implementing `sendChat(chat): Promise<Reply>`. Tools are passed as `chat.tools`. **`sendChat` MUST return valid `reply.message.content`**: if `chat.format === 'json'` a JSON string (e.g. `'{"output":"an article"}'`); if `'text'` clean trimmed text. No model junk (e.g. leaked DSML tags) in the content.
 - `src/channels/` - user-facing output channels (`slack`, `telegram`, `whatsapp`): `sendMessage(message)`, plus `load()`/`drop()`.
 - `src/systems/` - internal infrastructure (`api` HTTP server, `browser`, `watch` file watcher) with `load()`/`drop()`.
@@ -27,7 +27,7 @@ A general-purpose AI assistant daemon: agents run scheduled tasks, each task see
 - `marvin.service` - systemd unit file.
 - `agents/<agent>/IDENTITY.md` - agent identities.
 - `tasks/<task>/TASK.md` - task prompts (TASK.md seeds the AI loop).
-- `memories/<agent-id>/<key>.md` - persistent memory scoped per agent, written/read by the `memory` tool and summarized into the system prompt.
+- `agents/<agent>/memories.json` - persistent memory scoped per agent, written by the `remember` tool (capped at last 10, `{timestamp, note}`) and auto-injected into the system prompt.
 - `skills/*.md`, `tools/*.ts` - user-defined skills and tools (snake_case) that mirror the built-in folders.
 
 ## Core concepts and flows

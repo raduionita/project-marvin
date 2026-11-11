@@ -108,6 +108,29 @@ test('callTool reconnects after drop', async () => {
   await client.drop();
 });
 
+test('ping reports a live connection', async () => {
+  const engine = buildEngine();
+  const client = buildClient(engine);
+  await client.load();
+
+  expect(await client.ping()).toBe(true);
+
+  await client.drop();
+});
+
+test('ping reports a missing connection instead of throwing', async () => {
+  const engine = buildEngine();
+  const client = buildClient(engine);
+
+  // never loaded
+  expect(await client.ping()).toBe(false);
+
+  // loaded, then dropped
+  await client.load();
+  await client.drop();
+  expect(await client.ping()).toBe(false);
+});
+
 test('loadTools registers one McpTool per server tool in Engine.tools', async () => {
   const engine = buildEngine();
 

@@ -59,15 +59,6 @@ export default class InstallCommand extends Command {
       logger.info('directory', lpath, 'exists');
     }
 
-    // ~/.marvin/memories (persistent memory notes live here)
-    const memPath = join(hpath, 'memories');
-    if (!existsSync(memPath)) {
-      mkdirSync(memPath, { recursive: true });
-      logger.info('created memories directory:', memPath);
-    } else {
-      logger.info('directory', memPath, 'exists');
-    }
-
     // ~/.marvin/chats (persisted chat transcripts live here)
     const chatsPath = join(hpath, 'chats');
     if (!existsSync(chatsPath)) {

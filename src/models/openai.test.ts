@@ -1,6 +1,6 @@
 import { test, expect } from 'bun:test';
 import Engine from '../engine.js';
-import OpenaiModel, { Choice } from './openai.js';
+import OpenaiModel, { ChatCompletionResponseChoice } from './openai.js';
 import type { Chat } from '../types.js';
 
 class OpenaiMock extends OpenaiModel {}
@@ -10,7 +10,7 @@ function mockdModel(config: { [key: string]: any } = {}): OpenaiModel {
   return new OpenaiMock(engine, config);
 }
 
-function mockChoice(content: string, toolCalls?: Choice['message']['tool_calls']): Choice {
+function mockChoice(content: string, toolCalls?: ChatCompletionResponseChoice['message']['tool_calls']): ChatCompletionResponseChoice {
   return {
     finish_reason: 'stop',
     index: 0,
@@ -82,7 +82,7 @@ function jsonResponse(body: any, status = 200): Response {
 }
 
 function mockChat(): Chat {
-  return { id: 'test-chat', thinking: false, messages: [{ role: 'user', content: 'hi' }] };
+  return { id: 'test-chat', thinking: false, messages: [{ role: 'user', content: 'hi' }], call: 'auto' };
 }
 
 function okBody() {

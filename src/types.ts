@@ -201,6 +201,8 @@ export interface Chat {
   messages: Message[];
   // tools
   tools?: ToolMeta[];
+  // tool (forced) call/choice
+  call: 'auto' | 'none' | string;
   // userId is the user's id
   userId?: string;
   // last time this chat was used (for TTL eviction)

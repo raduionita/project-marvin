@@ -30,9 +30,11 @@ export const MCP_LOAD_RETRIES = 3;
 export const MCP_LOAD_RETRY_DELAY_MS = 500;
 // mcp client: timeout for a single tools/call request
 export const MCP_CALL_TIMEOUT_MS = 60 * 1000;
+// mcp client: timeout for the connection health-check ping (monitor task)
+export const MCP_PING_TIMEOUT_MS = 10 * 1000;
 
 // model api: timeout for a single chat completion request (thinking mode can be slow)
-export const MODEL_CALL_TIMEOUT_MS = 120 * 1000;
+export const MODEL_CALL_TIMEOUT_MS = 2 * 60 * 1000;
 // model api: how many times to retry a failed chat completion request
 export const MODEL_CALL_RETRIES = 2;
 
@@ -70,6 +72,7 @@ export const EXIT_CODES = {
 };
 
 export const MEMORIES_FOLDER = 'memories';
+export const MEMORIES_FILE = 'memories.json';
 export const AGENTS_FOLDER = 'agents';
 export const SKILLS_FOLDER = 'skills';
 export const TOOLS_FOLDER = 'tools';

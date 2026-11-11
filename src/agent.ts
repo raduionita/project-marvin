@@ -78,15 +78,15 @@ export class Agent {
     } // state / world state
 
     {
-      // inject a compact summary of the most recently updated memory notes, so
-      // the agent keeps cross-run context (facts, preferences, progress)
+      // auto-inject the latest memory notes so the agent keeps cross-run
+      // context (facts, preferences, progress)
       if (this.engine.config.settings.memory || this.memory) {
         const memory = loadMemory(this.engine, this.id);
         if (memory) {
           system += '\n\n';
           system += '## Memory\n';
           system += memory + '\n';
-          system += 'Use the memory tool (remember/recall) to read and update these notes.';
+          system += 'These memories were auto-loaded. Use the remember tool to save new durable facts.';
           logger.debug('[Agent.makeChat]', 'memory:', memory);
         }
       }
@@ -98,6 +98,7 @@ export class Agent {
       thinking: false,
       userId  : '',
       tools   : Object.values(this.tools).map(t => t.meta),
+      call    : 'auto',
       updated : Date.now(),
     } as Chat;
   }
@@ -188,13 +189,13 @@ export class Agent {
   }
 
   // tool call: prefer the agent's own tools, fall back to engine tools with a warning
-  async execTool(tool: string, args: {[key:string]:any}, chat: Chat) : Promise<{[key:string]:any}> {
-    logger.info('[Agent.execTool]', tool, JSON.stringify(args).slice(0, 128));
+  async callTool(tool: string, args: {[key:string]:any}, chat: Chat) : Promise<{[key:string]:any}> {
+    logger.info('[Agent.callTool]', tool, JSON.stringify(args).slice(0, 128));
 
     try {
       const instance = this.tools[tool] || (() => {
         const fallback = this.engine.tools[tool];
-        if (fallback) logger.warn('[Agent.execTool]', `tool ${tool} not in agent "${this.id}" tools, using engine tool`);
+        if (fallback) logger.warn('[Agent.callTool]', `tool ${tool} not in agent "${this.id}" tools, using engine tool`);
         return fallback;
       })();
       if (instance) {
@@ -210,11 +211,11 @@ export class Agent {
         return await mcp.call(split!.name, args);
       }
     } catch (err) {
-      logger.warn('[Agent.execTool]', `failed=${tool} error=${(err as Error).message}`);
+      logger.warn('[Agent.callTool]', `failed=${tool} error=${(err as Error).message}`);
       return {tool: tool, error: (err as Error).message};
     }
     // not found
-    logger.error('[Agent.execTool]', `tool ${tool} not found`);
+    logger.error('[Agent.callTool]', `tool ${tool} not found`);
     return {tool: tool, error: `tool ${tool} NOT found`};
   }
 
@@ -234,6 +235,7 @@ export class Agent {
       let steps = 0;
       let ended = false;
       let usage = chat.usage || 0;
+      let empty = false;
       do {
         steps++;
 
@@ -244,12 +246,14 @@ export class Agent {
         reply = await this.model.sendChat(chat);
         // count usage
         usage += reply.usage.completion + reply.usage.prompt;
+        // empty when no content & no tools
+        empty = reply.message.content?.trim() === '' && reply.message.tools?.length === 0;
 
         // persist assistant reply to chat history
         chat.messages.push({ role: 'assistant', content: reply.message.content?.trim() || '', tools: reply.message.tools });
 
-        ended = reply.stop || ended;
-        // execute any tool calls (engine tools, mcp __ tools via execTool)
+        ended = reply.stop || ended || empty;
+        // execute any tool calls (engine tools, mcp __ tools via callTool)
         for (const call of reply.message.tools || []) {
           logger.debug('[Agent.sendChat]', `executing tool: ${call.name}`, JSON.stringify(call.arguments).slice(0, 64));
           const tool = this.tools[call.name] || this.engine.tools[call.name];
@@ -260,8 +264,8 @@ export class Agent {
             // tools after end_chat / stop are skipped, but their ids still need an answer
             chat.messages.push({role: 'tool', content: JSON.stringify({ skipped: true }), toolId: call.id});
           } else {
-            // ! tool call - delegated to execTool which handles (engine and mcp) tools
-            let result = await this.execTool(call.name, call.arguments, chat);
+            // ! tool call - delegated to callTool which handles (engine and mcp) tools
+            let result = await this.callTool(call.name, call.arguments, chat);
             // add tool call to chat history, truncating huge results
             chat.messages.push({role: 'tool', content: JSON.stringify(result), toolId: call.id});
             // send an update to the channel
@@ -283,11 +287,66 @@ export class Agent {
       // save chat to cache
       this.saveChat(chatId, chat);
 
+      // auto-memorize: force a single remember call summarizing this chat
+      await this.sendTool(chatId, 'remember');
+
       logger.debug('[Agent.sendChat]', `chatId=${chatId} agent=${this.id}, reply=${reply?.message?.content?.slice(0, 32)}`);
       return { content: (reply?.message?.content || '').trim(), steps: steps, usage: usage };
     } catch (err) {
       logger.error('[Agent.sendChat]', `chatId=${chatId} agent=${this.id}`, readError(err));
       return { content: '', steps: 0, error: (err as Error).message };
     } 
+  }
+
+  // force a single tool call: ask the LLM to summarize this chat and
+  // persist it via the tool (currently only remember is supported).
+  // resolves the chat via loadChat so it can be called from anywhere
+  // with just a chatId; runs on a forked chat so the saved transcript
+  // is never polluted. returns true when something was memorized.
+  async sendTool(chatId: string | undefined, tool: string) : Promise<boolean> {
+    logger.debug('[Agent.sendTool]', `chatId=${chatId} agent=${this.id} tool=${tool}`);
+
+    // auto-memorize only when memory is enabled
+    if (!(this.engine.config.settings.memory || this.memory)) {
+      return false;
+    }
+
+    try {
+      const instance = this.tools[tool] || this.engine.tools[tool];
+      if (!instance) {
+        logger.warn('[Agent.sendTool]', `tool ${tool} not found, skipping auto-memorize`);
+        return false;
+      }
+
+      const chat = this.loadChat(chatId);
+
+      // fork the chat: full history for context, but only the forced tool exposed
+      const fork: Chat = {
+        ...chat,
+        messages: [
+          ...chat.messages,
+          { role: 'user', content: 'Summarize anything worth remembering from this conversation in one short note via the remember tool. If nothing is worth remembering, do not call any tool.' },
+        ],
+        tools: [instance.meta],
+        call: tool,
+      };
+
+      const reply = await this.model.sendChat(fork);
+      const call = reply.message.tools?.find(t => t.name === tool);
+      if (!call) {
+        logger.debug('[Agent.sendTool]', `model made no ${tool} call, nothing memorized`);
+        return false;
+      }
+
+      const result = await this.callTool(call.name, call.arguments || {}, chat);
+      if (result?.error) {
+        logger.warn('[Agent.sendTool]', `tool ${tool} failed: ${result.error}`);
+        return false;
+      }
+      return true;
+    } catch (err) {
+      logger.warn('[Agent.sendTool]', `auto-memorize failed: ${(err as Error).message}`);
+      return false;
+    }
   }
 }

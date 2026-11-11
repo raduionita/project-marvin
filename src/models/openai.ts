@@ -4,7 +4,7 @@ import type Engine from '../engine.js';
 import * as constants from '../constants.js';
 import logger from '../logger.js';
 
-export interface Choice {
+export interface ChatCompletionResponseChoice {
   // [stop, length, content_filter, tool_calls, insufficient_system_resources]
   finish_reason: string;
   // index in the choices array
@@ -31,6 +31,40 @@ export interface Choice {
   };
 }
 
+interface ChatCompletionRequestMessage {
+  [key: string]: any;
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: string;
+  name?: string;
+  group?: string;
+  thread?: string;
+  tools?: {
+    // id of the tool call, useful for .tool_call_id
+    id: string;
+    // name of the function call
+    name: string;
+    // arguments as a JSON, might be invalid
+    arguments: {[key:string]:any};
+  }
+}
+
+type ChatCompletionRequestReasoning = 'none' | 'low' | 'high' | 'max';
+
+interface ChatCompletionRequestBody {
+  [key: string]: any;
+  model: string;
+  messages: ChatCompletionRequestMessage[];
+  stream?: boolean;
+  temperature?: number;
+  top_p?: number;
+  top_k?: number;
+  max_tokens?: number;
+  n?: number;
+  user_id?: string;
+  reasoning_effort?: ChatCompletionRequestReasoning;
+  tool_choice?: 'auto' | 'none' | { type: 'function'; function: { name: string;} };
+}
+
 export default class OpenaiModel extends Model {
   // `declare` emits no defines, so config values (via super()) survive;
   // defaults are applied at the end of the constructor instead
@@ -47,7 +81,7 @@ export default class OpenaiModel extends Model {
   }
 
   // moves DSML tools int .tools, cleans the content
-  prepChoice(choice: Choice): Choice {
+  prepChoice(choice: ChatCompletionResponseChoice): ChatCompletionResponseChoice {
     // DSML tool_calls: <｜DSML｜tool_calls>...</｜DSML｜tool_calls>
     const dsml = /<tool_calls>([\s\S]*?)<\/tool_calls>/g;
     let block: RegExpExecArray | null;
@@ -89,7 +123,7 @@ export default class OpenaiModel extends Model {
   }
 
   async sendChat(chat: Chat) : Promise<Reply> {
-    const body: { [key: string]: any } = {};
+    const body: ChatCompletionRequestBody = {} as ChatCompletionRequestBody;
 
     body.model = this.model;
     body.messages = chat.messages.map(m => JSON.parse(JSON.stringify({
@@ -110,17 +144,16 @@ export default class OpenaiModel extends Model {
     body.thinking = { type: (chat.thinking ? 'enabled' : 'disabled') };
 
     // user_id has a strict contract ([a-zA-Z0-9_-]{1,512}): only send it when present
-    if (chat.userId) {
-      body.user_id = chat.userId;
-    }
+    body.user_id = chat.userId;
 
     // reasoning_effort is only supported while thinking mode is enabled
-    if (chat.thinking) {
-      body.reasoning_effort = this.reasoning;
-    }
-
+    body.reasoning_effort = chat.thinking ? this.reasoning as ChatCompletionRequestReasoning : 'none';
+    
+    // tools available in the chat
     body.tools = chat.tools;
-    body.tool_choice = body.tools?.length ? 'auto' : 'none';
+    // auto/none mode OR forced single-tool choice
+    body.tool_choice = chat.call === 'auto' ? 'auto' : chat.call === 'none' ? 'none' : { type: 'function', function: { name: chat.call } };
+    
     body.temperature = this.temperature;
     body.top_p = this.topP;
     body.max_tokens = this.maxTokens;
@@ -163,7 +196,7 @@ export default class OpenaiModel extends Model {
     }
 
     // choice 0, for now only one choice is supported
-    const choice = this.prepChoice(json.choices[0] as Choice);
+    const choice = this.prepChoice(json.choices[0] as ChatCompletionResponseChoice);
     // llm chat output as a reply object
     const reply = {
       id: json.id, // as string,
