@@ -180,16 +180,17 @@ export default class WebSearchTool extends Tool {
       page = await browser.newPage((request) => {
         const type = request.resourceType();
         const url = request.url();
-        if (type === 'script' && !url.includes(src)) {
-          // logger.debug('[WebSearchTool.newPage]', 'blocking', type, url);
-          return request.abort();
-        } else if (['image', 'stylesheet', 'font', 'media', 'other', 'manifest', 'xhr', 'fetch'].includes(type)) {
-          // logger.debug('[WebSearchTool.newPage]', 'blocking', type, url);
-          return request.abort();
-        } else {
+        // the page document plus the i.js results endpoint (loaded via fetch)
+        if (type === 'document') {
           logger.debug('[WebSearchTool.newPage]', 'allowing', type, url);
           return request.continue();
         }
+        if ((type === 'xhr' || type === 'fetch' || type === 'script') && url.includes(src)) {
+          logger.debug('[WebSearchTool.newPage]', 'allowing', type, url);
+          return request.continue();
+        }
+        // logger.debug('[WebSearchTool.newPage]', 'blocking', type, url);
+        return request.abort();
       });
       page.setDefaultNavigationTimeout(10_000);
 
@@ -200,11 +201,9 @@ export default class WebSearchTool extends Tool {
       const vqd = await page.evaluate(() => (window as unknown as { vqd: string }).vqd);
       if (!vqd) throw new Error('no images found on the page');
 
-      // attach the response waiter before injecting, then fetch results with the vqd token
-      const pending = page.waitForResponse((response) => response.url().includes(src), { timeout: 5_000 });
-      await page.addScriptTag({ url: `https://${src}?o=json&q=${query}&vqd=${vqd}` });
-      const script = await pending;
-            text = await script.text();
+      // i.js is an XHR endpoint returning raw JSON - fetch it from the page
+      // context (page.addScriptTag is not part of obscura's documented surface)
+      text = await page.evaluate(async (url: string) => ((await fetch(url)).text()), `https://${src}?o=json&q=${query}&vqd=${vqd}`);
 
       // done with the page
       await page.close();

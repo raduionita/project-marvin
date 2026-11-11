@@ -22,6 +22,16 @@ export const CHAT_TTL_MS = 60 * 60 * 1000;
 export const SWEEP_TASK_MS = 60 * 60 * 1000;
 export const MONITOR_TASK_MS = 60 * 60 * 1000;
 
+// browser system: wait for obscura serve to write its ready file
+export const BROWSER_START_TIMEOUT_MS = 15 * 1000;
+// browser system: ready-file poll interval
+export const BROWSER_READY_POLL_MS = 100;
+// browser system: cdp connection attempts after the ready file appears
+export const BROWSER_CONNECT_RETRIES = 3;
+export const BROWSER_CONNECT_RETRY_MS = 250;
+// browser system: grace period before SIGKILL on shutdown
+export const BROWSER_KILL_TIMEOUT_MS = 2 * 1000;
+
 // mcp client: timeout for the initialize handshake (npx cold start can be slow)
 export const MCP_INIT_TIMEOUT_MS = 30 * 1000;
 // mcp client: how many times to retry the spawn + initialize handshake on failure

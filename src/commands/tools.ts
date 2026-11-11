@@ -126,7 +126,7 @@ export default class ToolsCommand extends Command {
     } catch (err) {
       logger.error('[ToolCommand.execTool]', `failed to load ${name}:`, err);
     } finally {
-      this.engine.dropSystems();
+      await this.engine.dropSystems();
     }
   }
 

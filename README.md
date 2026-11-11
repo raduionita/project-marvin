@@ -6,7 +6,7 @@
 
 ## Prerequisites & Dependencies
 
-Marvin requires **Bun**, **Node.js**, and **Chromium** (used by Puppeteer for web search and browser automation). Follow the instructions for your operating system below:
+Marvin requires **Bun**, **Node.js**, and a browser backend for web search and browser automation. **Obscura** is the default backend; **Google Chrome / Chromium** is an optional fallback. The release installer (`install.sh`) downloads Obscura automatically.
 
 ### 1. macOS
 
@@ -20,12 +20,16 @@ Marvin requires **Bun**, **Node.js**, and **Chromium** (used by Puppeteer for we
    ```bash
    brew install node
    ```
-3. **Install Chromium / Google Chrome:**
-   ```bash
-   brew install --cask google-chrome
-   # or install Puppeteer's Chrome binary:
-   bun x puppeteer browsers install chrome
-   ```
+3. **Install a browser backend:**
+   - **Obscura (recommended):** `install.sh` downloads the pinned `obscura-<arch>-macos-stealth.tar.gz` build into `vendor/obscura/`. For a local dev checkout, download the same archive from the [Obscura releases](https://github.com/h4ckf0r0day/obscura/releases), extract both `obscura` and `obscura-worker` into `vendor/obscura/`, then clear the macOS quarantine flag:
+     ```bash
+     mkdir -p vendor/obscura
+     tar -xzf obscura-*-macos-stealth.tar.gz -C vendor/obscura
+     chmod +x vendor/obscura/obscura vendor/obscura/obscura-worker
+     xattr -d com.apple.quarantine vendor/obscura/obscura
+     xattr -d com.apple.quarantine vendor/obscura/obscura-worker
+     ```
+   - **Chrome fallback (optional):** `brew install --cask google-chrome`. Marvin only uses it when Obscura cannot start.
 
 ---
 
@@ -42,21 +46,21 @@ Marvin requires **Bun**, **Node.js**, and **Chromium** (used by Puppeteer for we
    sudo apt update
    sudo apt install -y nodejs npm curl wget git
    ```
-3. **Install Chromium & Puppeteer runtime dependencies:**
-   ```bash
-   sudo apt install -y chromium-browser \
-     libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libgbm1 \
-     libasound2 libpangocairo-1.0-0 libxss1 libxcomposite1 libxdamage1 libxrandr2
-   # or install Puppeteer's Chrome binary:
-   bun x puppeteer browsers install chrome
-   ```
+3. **Install a browser backend:**
+   - **Obscura (recommended):** requires glibc 2.35+ (Ubuntu 22.04 or newer). `install.sh` downloads the pinned `obscura-<arch>-linux-stealth.tar.gz` build into `vendor/obscura/`. For a local dev checkout, download and extract it the same way as the macOS example above.
+   - **Chrome fallback (optional):**
+     ```bash
+     sudo apt install -y chromium-browser \
+       libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libgbm1 \
+       libasound2 libpangocairo-1.0-0 libxss1 libxcomposite1 libxdamage1 libxrandr2
+     ```
 
 ---
 
 ### 3. Windows
 
 > [!TIP]
-> **WSL2 Recommended:** For the smoothest experience on Windows, running Marvin inside **WSL2 (Ubuntu)** is recommended (follow the Linux steps above). 
+> **WSL2 Recommended:** For the smoothest experience on Windows, running Marvin inside **WSL2 (Ubuntu)** is recommended (follow the Linux steps above).
 
 If running natively on Windows PowerShell:
 
@@ -69,11 +73,15 @@ If running natively on Windows PowerShell:
    winget install OpenJS.NodeJS
    # or download from https://nodejs.org
    ```
-3. **Install Chromium / Google Chrome:**
-   Ensure Google Chrome is installed, or install Chrome via Puppeteer:
-   ```powershell
-   bun x puppeteer browsers install chrome
-   ```
+3. **Install a browser backend:**
+   - **Chrome fallback (recommended on native Windows):** install Google Chrome. Marvin uses it when an Obscura binary is not configured.
+   - **Obscura:** download `obscura-x86_64-windows.zip` from the [Obscura releases](https://github.com/h4ckf0r0day/obscura/releases), extract it into `vendor/obscura/`, or set `OBSCURA_PATH` to `obscura.exe` (the `install.sh` helper is bash-only).
+
+### Browser behavior
+
+The browser starts automatically in Obscura stealth mode; no configuration is required. Obscura is resolved from `OBSCURA_PATH`, `vendor/obscura/obscura`, `~/.local/bin/obscura`, or `PATH`. Chrome is used as a non-stealth fallback, resolved from `CHROME_PATH`, `PUPPETEER_EXECUTABLE_PATH`, well-known install paths, or `PATH`.
+
+If Obscura fails to start, Marvin warns and retries with Chrome. If neither is available it warns again and keeps running with the web tools disabled.
 
 ---
 

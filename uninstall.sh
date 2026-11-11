@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# uninstall.sh - Remove Marvin application.
+# uninstall.sh - Remove Marvin application (including bundled Obscura).
 #
 # Usage: bash uninstall.sh [--keep-config]
 #
@@ -11,13 +11,29 @@ set -euo pipefail
 
 # ── Configuration ────────────────────────────────────────────────────────────
 INSTALL_DIR="$HOME/.local/share/marvin"
-SYMLINK_PATH="/usr/local/bin/marvin"
+WRAPPER_PATH="$HOME/.local/bin/marvin"
+LEGACY_SYMLINK="/usr/local/bin/marvin"
 MARVIN_DIR="$HOME/.marvin"
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
 info()  { echo "$*"; }
 warn()  { echo "WARNING: $*" >&2; }
 error() { echo "ERROR: $*" >&2; exit 1; }
+
+remove_path() {
+  local path="$1" label="$2"
+  if [ -L "$path" ] || [ -f "$path" ]; then
+    if rm -f "$path"; then
+      info "  Removed $label: $path"
+    else
+      warn "  Could not remove $path"
+    fi
+  elif [ -e "$path" ]; then
+    warn "  $path exists but is not a regular file. Skipping."
+  else
+    info "  $path not found (already removed)."
+  fi
+}
 
 # ── Parse arguments ──────────────────────────────────────────────────────────
 KEEP_CONFIG=false
@@ -28,24 +44,29 @@ for arg in "$@"; do
   esac
 done
 
-# ── Step 1: Remove the shell wrapper symlink ──────────────────────────────────
-info "Removing symlink at $SYMLINK_PATH..."
+# ── Step 1: Remove the shell wrapper ─────────────────────────────────────────
+info "Removing wrapper at $WRAPPER_PATH..."
+remove_path "$WRAPPER_PATH" "wrapper"
 
-if [ -L "$SYMLINK_PATH" ]; then
-  rm -f "$SYMLINK_PATH"
-  info "  Symlink removed."
-elif [ -f "$SYMLINK_PATH" ]; then
-  warn "  $SYMLINK_PATH exists but is not a symlink. Skipping."
+# Older installs used /usr/local/bin/marvin; only remove it when it points at
+# a Marvin installation, never an unrelated user file.
+info "Checking legacy wrapper at $LEGACY_SYMLINK..."
+if [ -L "$LEGACY_SYMLINK" ] && readlink "$LEGACY_SYMLINK" | grep -q 'marvin'; then
+  remove_path "$LEGACY_SYMLINK" "legacy wrapper"
 else
-  info "  Symlink not found (already removed)."
+  info "  Legacy wrapper not found (already removed)."
 fi
 
 # ── Step 2: Remove the installed application directory ────────────────────────
+# This also removes the bundled Obscura binaries in vendor/obscura.
 info "Removing install directory $INSTALL_DIR..."
 
 if [ -d "$INSTALL_DIR" ]; then
-  rm -rf "$INSTALL_DIR"
-  info "  Install directory removed."
+  if rm -rf "$INSTALL_DIR"; then
+    info "  Install directory removed (including vendor/obscura)."
+  else
+    warn "  Could not remove $INSTALL_DIR"
+  fi
 else
   info "  Install directory not found (already removed)."
 fi
@@ -57,8 +78,11 @@ if [ -d "$MARVIN_DIR" ]; then
   if [ "$KEEP_CONFIG" = true ]; then
     info "  Keeping $MARVIN_DIR (--keep-config)."
   else
-    rm -rf "$MARVIN_DIR"
-    info "  Workspace directory removed."
+    if rm -rf "$MARVIN_DIR"; then
+      info "  Workspace directory removed."
+    else
+      warn "  Could not remove $MARVIN_DIR"
+    fi
   fi
 else
   info "  Workspace directory not found (already removed)."
@@ -68,8 +92,8 @@ fi
 echo ""
 info "Marvin uninstalled successfully!"
 echo ""
-echo "  Removed: $SYMLINK_PATH (symlink)"
-echo "  Removed: $INSTALL_DIR (install directory)"
+echo "  Removed: $WRAPPER_PATH (wrapper)"
+echo "  Removed: $INSTALL_DIR (app + bundled Obscura)"
 if [ "$KEEP_CONFIG" = false ]; then
   echo "  Removed: $MARVIN_DIR (workspace)"
 else
