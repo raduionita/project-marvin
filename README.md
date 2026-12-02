@@ -47,7 +47,12 @@ Marvin requires **Bun**, **Node.js**, and a browser backend for web search and b
    sudo apt install -y nodejs npm curl wget git
    ```
 3. **Install a browser backend:**
-   - **Obscura (recommended):** requires glibc 2.35+ (Ubuntu 22.04 or newer). `install.sh` downloads the pinned `obscura-<arch>-linux-stealth.tar.gz` build into `vendor/obscura/`. For a local dev checkout, download and extract it the same way as the macOS example above.
+   - **Obscura (recommended):** requires glibc 2.35+ (Ubuntu 22.04 or newer). `install.sh` downloads the pinned `obscura-<arch>-linux-stealth.tar.gz` build into `vendor/obscura/`. For a local dev checkout, download the same archive from the [Obscura releases](https://github.com/h4ckf0r0day/obscura/releases), then extract it:
+     ```bash
+     mkdir -p vendor/obscura
+     tar -xzf obscura-*-linux-stealth.tar.gz -C vendor/obscura
+     chmod +x vendor/obscura/obscura vendor/obscura/obscura-worker
+     ```
    - **Chrome fallback (optional):**
      ```bash
      sudo apt install -y chromium-browser \
@@ -74,14 +79,16 @@ If running natively on Windows PowerShell:
    # or download from https://nodejs.org
    ```
 3. **Install a browser backend:**
-   - **Chrome fallback (recommended on native Windows):** install Google Chrome. Marvin uses it when an Obscura binary is not configured.
-   - **Obscura:** download `obscura-x86_64-windows.zip` from the [Obscura releases](https://github.com/h4ckf0r0day/obscura/releases), extract it into `vendor/obscura/`, or set `OBSCURA_PATH` to `obscura.exe` (the `install.sh` helper is bash-only).
+   - **Chrome fallback (recommended on native Windows):** install Google Chrome. Marvin uses it when Obscura is not available.
+   - **Obscura:** download `obscura-x86_64-windows-stealth.zip` from the [Obscura releases](https://github.com/h4ckf0r0day/obscura/releases) and extract it into `vendor/obscura/` inside Marvin's install directory (the `install.sh` helper is bash-only).
 
 ### Browser behavior
 
-The browser starts automatically in Obscura stealth mode; no configuration is required. Obscura is resolved from `OBSCURA_PATH`, `vendor/obscura/obscura`, `~/.local/bin/obscura`, or `PATH`. Chrome is used as a non-stealth fallback, resolved from `CHROME_PATH`, `PUPPETEER_EXECUTABLE_PATH`, well-known install paths, or `PATH`.
+The browser starts automatically in Obscura stealth mode; no configuration is required. Obscura always lives inside Marvin's install directory at `vendor/obscura/obscura` (`.exe` on Windows); there is no environment override. Chrome is used as a non-stealth fallback, resolved from `CHROME_PATH`, `PUPPETEER_EXECUTABLE_PATH`, well-known install paths, or `PATH`.
 
 If Obscura fails to start, Marvin warns and retries with Chrome. If neither is available it warns again and keeps running with the web tools disabled.
+
+Obscura's SSRF guard stays enabled: loopback, private (RFC1918) and link-local addresses are not browsable. The engine monitor health-checks the browser and reloads it (Obscura, then Chrome) if it dies. Old `settings.browser` keys in `marvin.json` are ignored.
 
 ---
 
@@ -175,6 +182,12 @@ bun run src/marvin.ts status
 bun run src/marvin.ts logs -n 50
 bun run src/marvin.ts reload
 ```
+
+### Tasks and memory
+
+Tasks are stateless by default: every run starts from a clean chat. Set `"continuous": true` on a task (or answer yes to the `tasks add` prompt) to reuse `task-<agentId>-<taskId>` between runs. Continuous chats are exempt from the 1h idle sweep while the task is enabled; disabling or removing the task lets the chat expire. The `task-` chat-id prefix is reserved.
+
+Long-term memory (the `remember` tool, `~/.marvin/agents/<agent>/memories.json`) is separate from task continuity. It is injected into a transient user context block on every turn, never into the persisted system prompt, so the prompt prefix stays cacheable. Scheduled task runs do not auto-memorize; an agent can call `remember` explicitly when a task produces a durable fact.
 
 ---
 

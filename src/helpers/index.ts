@@ -3,7 +3,7 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from 'path';
 import { readdirSync } from 'fs';
 import TurndownService from 'turndown';
 import { MODEL_BASE_URLS } from '../constants.js';
-import type { Provider } from '../types.js';
+import type { Message, Provider } from '../types.js';
 
 export * from './error.js';
 export * from './json.js';
@@ -57,6 +57,20 @@ export function rand(min:number, max:number) {
 export function truncate(text: string, max: number): string {
   if (max <= 0 || text.length <= max) return text;
   return text.slice(0, max) + `...`;
+}
+
+// insert a transient context block right before the last user message, so the
+// system prompt + earlier turns stay stable (cacheable) and the block is never
+// persisted in the chat transcript
+export function injectContext(messages: Message[], context: string): Message[] {
+  const index = messages.findLastIndex((m) => m.role === 'user');
+  if (index === -1) return messages;
+
+  return [
+    ...messages.slice(0, index),
+    { role: 'user', content: context },
+    ...messages.slice(index),
+  ];
 }
 
 // llm function names must match ^[a-zA-Z0-9_-]+$: map anything else to _

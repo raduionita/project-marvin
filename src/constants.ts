@@ -12,8 +12,9 @@ You are Marvin - the AI sidekick.
 
 export const DEFAULT_MAX_STEPS = 20;
 
-// keep the chat history bounded (system message + last N messages)
+// keep the chat history bounded: evict down to LOW when the chat reaches HIGH
 export const MAX_CHAT_MESSAGES = 24;
+export const MAX_CHAT_MESSAGES_HIGH = 32;
 // tool results longer than this are truncated before entering the chat history
 export const MAX_TOOL_RESULT_CHARS = 8*1024;
 // cached chats idle for longer than this are swept from memory
@@ -29,8 +30,16 @@ export const BROWSER_READY_POLL_MS = 100;
 // browser system: cdp connection attempts after the ready file appears
 export const BROWSER_CONNECT_RETRIES = 3;
 export const BROWSER_CONNECT_RETRY_MS = 250;
+// browser system: timeout for a single cdp connect attempt
+export const BROWSER_CONNECT_TIMEOUT_MS = 10 * 1000;
+// browser system: timeout for creating a page over an existing cdp connection
+export const BROWSER_PAGE_TIMEOUT_MS = 10 * 1000;
+// browser system: timeout for the health-check ping
+export const BROWSER_PING_TIMEOUT_MS = 5 * 1000;
 // browser system: grace period before SIGKILL on shutdown
 export const BROWSER_KILL_TIMEOUT_MS = 2 * 1000;
+// web search: timeout for the in-page fetch that loads images/news payloads
+export const BROWSER_SEARCH_FETCH_TIMEOUT_MS = 5 * 1000;
 
 // mcp client: timeout for the initialize handshake (npx cold start can be slow)
 export const MCP_INIT_TIMEOUT_MS = 30 * 1000;

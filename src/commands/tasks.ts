@@ -1,4 +1,4 @@
-import { editor, input, number, select } from '../terminal.js';
+import { confirm, editor, input, number, select } from '../terminal.js';
 import { existsSync, mkdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
 
@@ -40,7 +40,7 @@ export default class TasksCommand extends Command {
       return;
     }
     for (const [taskId, task] of Object.entries(tasks)) {
-      logger.info(`  - ${taskId} (agent: ${task.agent || this.engine.config.settings.name}, enabled: ${task.enabled}, schedule: ${task.schedule}s)`);
+      logger.info(`  - ${taskId} (agent: ${task.agent || this.engine.config.settings.name}, enabled: ${task.enabled}, schedule: ${task.schedule}s, continuous: ${task.continuous ? 'yes' : 'no'})`);
     }
   }
 
@@ -93,6 +93,12 @@ export default class TasksCommand extends Command {
       return;
     }
 
+    // keep the conversation between runs? (default: stateless task)
+    const continuous = await confirm({
+      message: 'Keep the conversation between runs? (continuous)',
+      default: false,
+    });
+
     logger.log('');
 
     // persist the task prompt to tasks/<taskId>/TASK.md
@@ -109,6 +115,7 @@ export default class TasksCommand extends Command {
       enabled: true,
       agent: taskAgent,
       schedule: taskSchedule,
+      continuous,
     };
 
     // persist to marvin.json

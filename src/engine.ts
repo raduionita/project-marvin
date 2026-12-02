@@ -1,5 +1,5 @@
 import { join } from "path";
-import { existsSync, readFileSync, unlinkSync } from "fs";
+import { existsSync, readFileSync, readdirSync, statSync, unlinkSync } from "fs";
 
 import logger from './logger.js';
 import { listSystems, loadSystem } from "./systems";
@@ -11,6 +11,13 @@ import { listChannels } from "./channels/index.js";
 import { Mcp, McpTool, makeMcpToolName } from "./mcp";
 import { listSkills, loadSkill } from "./skills/index.js";
 import { listModels } from "./models/index.js";
+import type BrowserSystem from "./systems/browser.js";
+
+// stable chat id for a continuous task; agent id is included so switching the
+// task's agent starts a fresh conversation
+export function taskChatId(agentId: string, taskId: string): string {
+  return `task-${agentId}-${taskId}`;
+}
 
 export default class Engine {
   public state: 'none' | 'load' | 'exec' | 'drop' = 'none';
@@ -564,9 +571,10 @@ export default class Engine {
         schedule: schedule,
         timeout: null,
         input: input,
+        continuous: task.continuous === true,
       } as Task;
 
-      logger.info('[Engine.loadTasks]', `task "${taskId}" created (agent ${agent.id})`);
+      logger.info('[Engine.loadTasks]', `task "${taskId}" created (agent ${agent.id}${task.continuous === true ? ', continuous' : ''})`);
     }
 
     logger.debug('[Engine.loadTasks]', `[${Object.keys(this.tasks).join(',')}]`);
@@ -740,6 +748,30 @@ export default class Engine {
       await this.loadMcp(mcpId, config);
     }
 
+    // check browser system: a crashed obscura/chrome process leaves a stale
+    // cdp connection, so ping it and rebuild the whole system when dead
+    const browser = this.systems['browser'] as BrowserSystem | undefined;
+    if (browser) {
+      const alive = await browser.ping();
+
+      logger.info('[Engine.execMonitor]', `browser:`);
+      logger.info('[Engine.execMonitor]', `  - mode: ${browser.browserMode}`);
+      logger.info('[Engine.execMonitor]', `  - status: ${alive ? 'online' : 'offline'}`);
+
+      if (!alive && browser.browserMode !== 'none') {
+        logger.warn('[Engine.execMonitor]', 'browser is offline, reloading');
+
+        try {
+          await browser.drop();
+        } catch (err) {
+          logger.warn('[Engine.execMonitor]', 'browser drop failed:', err);
+        }
+
+        delete this.systems['browser'];
+        await this.loadSystems();
+      }
+    }
+
     // re-schedule next execution
     task.timeout = setTimeout(this.execMonitor.bind(this), task.schedule, taskId);
   }
@@ -761,11 +793,21 @@ export default class Engine {
       return;
     }
 
+    // continuous tasks keep their chat while enabled; disabling or removing
+    // the task lets the normal TTL cleanup reclaim it.
+    const keep = new Set<string>();
+    for (const task of Object.values(this.tasks)) {
+      if (task.enabled && task.continuous && task.agent) {
+        keep.add(taskChatId(task.agent.id, task.id));
+      }
+    }
+
     // remove cached chats idle for longer than the TTL (each agent owns its cache)
     const now = Date.now();
     let removed = 0;
     for (const agent of Object.values(this.agents)) {
       for (const [chatId, chat] of Object.entries(agent.cache)) {
+        if (keep.has(chatId)) continue;
         if (now - (chat.updated || 0) > constants.CHAT_TTL_MS) {
           logger.debug('[Engine.execSweep]', `removing idle chat ${chatId}`);
           delete agent.cache[chatId];
@@ -776,7 +818,24 @@ export default class Engine {
       }
     }
 
-    logger.info('[Engine.execSweep]', `removed ${removed} idle chat(s)`);
+    // disk-only task chats (e.g. the agent/task is gone) are not in any cache;
+    // reclaim the ones that outlived the TTL too
+    try {
+      const dir = join(this.work, 'chats');
+      for (const file of readdirSync(dir)) {
+        if (!file.startsWith('task-') || !file.endsWith('.json')) continue;
+        const chatId = file.slice(0, -'.json'.length);
+        if (keep.has(chatId)) continue;
+
+        const filePath = join(dir, file);
+        if (now - statSync(filePath).mtimeMs > constants.CHAT_TTL_MS) {
+          unlinkSync(filePath);
+          removed++;
+        }
+      }
+    } catch { }
+
+    logger.info('[Engine.execSweep]', `removed ${removed} idle chat(s), keeping ${keep.size} continuous chat(s)`);
 
     const schedule = Math.max(constants.SWEEP_TASK_MS, removed === 0 ? task.schedule * 2 : constants.SWEEP_TASK_MS);
 
@@ -826,11 +885,12 @@ export default class Engine {
       return task.timeout = setTimeout(this.execTask.bind(this), task.schedule, taskId);
     }
 
-    // TODO: `task-${agentId}-${taskId}` - need a way to decide if chatId should be reused OR new (stateless) chat (current)
-    const chatId = undefined; // stateless, design choice, for not
+    // continuous tasks keep their conversation across runs; stateless tasks
+    // (default) start from a clean chat and never write one to disk.
+    const chatId = task.continuous ? taskChatId(agent.id, taskId) : undefined;
 
     // ! set task input as user message to LLM
-    const result = await agent.sendChat(chatId, task.input);
+    const result = await agent.sendChat(chatId, task.input, false);
     if (result.error) {
       logger.error('[Engine.execTask]', `no result from sendChat for task ${taskId}:`, result.error);
       return task.timeout = setTimeout(this.execTask.bind(this), task.schedule, taskId);

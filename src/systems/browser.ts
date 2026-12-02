@@ -49,7 +49,8 @@ const CHROME_ARGS = [
 
 // obscura serve ... flags. `--port 0` lets the OS pick a free port and
 // `--ready-file` tells us the actual endpoint. `--workers 1` is required by
-// obscura when using --port 0.
+// obscura when using --port 0. The SSRF guard is left enabled on purpose:
+// browsing loopback/RFC1918/link-local addresses is not allowed.
 export function buildServeArgs(readyFile: string, stealth: boolean): string[] {
   return [
     'serve',
@@ -58,7 +59,6 @@ export function buildServeArgs(readyFile: string, stealth: boolean): string[] {
     '--ready-file', readyFile,
     '--workers', '1',
     ...(stealth ? ['--stealth'] : []),
-    '--allow-private-network',
   ];
 }
 
@@ -99,6 +99,18 @@ function isFile(path: string): boolean {
   }
 }
 
+// reject after `ms` so a hung CDP call cannot block the AI loop forever
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
 function which(name: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string | undefined {
   const ext = platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : [''];
   const paths = (env.PATH || '').split(delimiter);
@@ -112,29 +124,18 @@ function which(name: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform):
   return undefined;
 }
 
+// Obscura always lives inside Marvin's install dir, managed by install.sh.
+// There is no env override: the app decides where its browser lives.
 export function resolveObscura(
-  explicit: string | undefined,
   root: string,
-  env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = process.platform,
 ): string {
   const bin = platform === 'win32' ? 'obscura.exe' : 'obscura';
-  const home = env.HOME || env.USERPROFILE || '';
+  const candidate = join(root, 'vendor', 'obscura', bin);
 
-  const candidates: string[] = [];
-  if (explicit) candidates.push(explicit);
-  if (env.OBSCURA_PATH) candidates.push(env.OBSCURA_PATH);
-  if (root) candidates.push(join(root, 'vendor', 'obscura', bin));
-  if (home) candidates.push(join(home, '.local', 'bin', bin));
+  if (isFile(candidate)) return candidate;
 
-  const fromPath = which(bin, env, platform);
-  if (fromPath) candidates.push(fromPath);
-
-  for (const candidate of candidates) {
-    if (isFile(candidate)) return candidate;
-  }
-
-  throw new Error('obscura binary not found (run install.sh or set OBSCURA_PATH)');
+  throw new Error('obscura binary not found (run install.sh)');
 }
 
 export function resolveChrome(
@@ -219,7 +220,7 @@ export default class BrowserSystem extends System {
   }
 
   private async startObscura(): Promise<void> {
-    const executable = resolveObscura(undefined, this.engine.root, process.env);
+    const executable = resolveObscura(this.engine.root);
 
     this.readyDir = mkdtempSync(join(tmpdir(), 'marvin-obscura-'));
     this.readyFile = join(this.readyDir, 'ready.json');
@@ -266,9 +267,15 @@ export default class BrowserSystem extends System {
         throw new Error(`obscura failed to start: ${this.startupError}`);
       }
 
-      const exitCode = this.child?.exitCode;
-      if (exitCode !== null && exitCode !== undefined) {
-        throw new Error(`obscura exited with ${exitCode}: ${this.stderrTail.join('')}`);
+      // a process killed by a signal has exitCode === null and signalCode set
+      const child = this.child;
+      if (child) {
+        if (child.exitCode !== null && child.exitCode !== undefined) {
+          throw new Error(`obscura exited with ${child.exitCode}: ${this.stderrTail.join('')}`);
+        }
+        if (child.signalCode) {
+          throw new Error(`obscura was killed by ${child.signalCode}: ${this.stderrTail.join('')}`);
+        }
       }
 
       if (this.readyFile && existsSync(this.readyFile)) {
@@ -290,7 +297,11 @@ export default class BrowserSystem extends System {
 
     for (let attempt = 0; attempt < constants.BROWSER_CONNECT_RETRIES; attempt++) {
       try {
-        return await connect({ browserWSEndpoint: endpoint });
+        return await withTimeout(
+          connect({ browserWSEndpoint: endpoint }),
+          constants.BROWSER_CONNECT_TIMEOUT_MS,
+          `cdp connect timed out after ${constants.BROWSER_CONNECT_TIMEOUT_MS}ms`,
+        );
       } catch (err) {
         lastError = err;
         await delay(constants.BROWSER_CONNECT_RETRY_MS);
@@ -324,7 +335,7 @@ export default class BrowserSystem extends System {
     const child = this.child;
     this.child = undefined;
 
-    if (child && child.exitCode === null) {
+    if (child && child.exitCode === null && child.signalCode === null) {
       try {
         child.kill('SIGTERM');
       } catch (err) {
@@ -346,7 +357,7 @@ export default class BrowserSystem extends System {
           resolve();
         });
 
-        if (child.exitCode !== null) {
+        if (child.exitCode !== null || child.signalCode !== null) {
           clearTimeout(timer);
           resolve();
         }
@@ -393,6 +404,27 @@ export default class BrowserSystem extends System {
     this.mode = 'none';
   }
 
+  public get browserMode(): BrowserMode {
+    return this.mode;
+  }
+
+  // health check used by execMonitor; a live cdp connection answers version()
+  public async ping(): Promise<boolean> {
+    if (!this.browser) return false;
+
+    try {
+      await withTimeout(
+        this.browser.version(),
+        constants.BROWSER_PING_TIMEOUT_MS,
+        `browser ping timed out after ${constants.BROWSER_PING_TIMEOUT_MS}ms`,
+      );
+      return true;
+    } catch (err) {
+      logger.debug('[BrowserSystem.ping]', 'failed:', err);
+      return false;
+    }
+  }
+
   public async newPage(onRequest?: (request: HTTPRequest) => void): Promise<Page> {
     logger.debug('[BrowserSystem.newPage]');
 
@@ -400,7 +432,11 @@ export default class BrowserSystem extends System {
       throw new Error('[BrowserSystem.newPage] ERROR - browser unavailable (obscura/chrome not loaded)');
     }
 
-    const page = await this.browser.newPage();
+    const page = await withTimeout(
+      this.browser.newPage(),
+      constants.BROWSER_PAGE_TIMEOUT_MS,
+      `browser newPage timed out after ${constants.BROWSER_PAGE_TIMEOUT_MS}ms (connection may be stale)`,
+    );
 
     await page.setViewport({ width: 800, height: 600 });
     await page.setExtraHTTPHeaders({ 'Accept-Language': 'en-US,en;q=0.9' });

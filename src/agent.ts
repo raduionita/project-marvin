@@ -6,7 +6,7 @@ import logger from './logger.js';
 import type { Channel, Chat, Message, Model, Reply, Result, Tool, ToolMeta } from './types.js';
 import * as constants from './constants.js';
 import { loadMemory } from './memory.js';
-import { truncate, splitMcpToolName as splitToolName, readError } from './helpers/index.js';
+import { truncate, splitMcpToolName as splitToolName, readError, injectContext } from './helpers/index.js';
 
 // agent: an identity (system prompt) + a model + output channels. runs the AI loop (sendChat)
 export class Agent {
@@ -32,7 +32,7 @@ export class Agent {
   }
 
   // get a chat for this id: reuse the cached/persisted one, or create a new
-  // chat seeded with the system prompt (identity + memory)
+  // chat seeded with the identity-only system prompt
   loadChat(chatId: string | undefined): Chat {
     logger.debug('[Agent.loadChat]', chatId);
 
@@ -62,35 +62,13 @@ export class Agent {
     return this.makeChat(chatId);
   }
 
-  // make new chat seeded with the system prompt (identity + memory)
+  // make new chat seeded with the system prompt (identity only)
   makeChat(chatId: string | undefined): Chat {
     logger.debug('[Agent.makeChat]', chatId);
 
-    let system: string = this.identity;
-        system += '\n\n---';
-
-    {
-      system += '\n\n';
-      system += '## Context\n';
-      system += ' - Date/Time:' + (new Date()).toUTCString();
-      // last run?
-      // trigger?
-    } // state / world state
-
-    {
-      // auto-inject the latest memory notes so the agent keeps cross-run
-      // context (facts, preferences, progress)
-      if (this.engine.config.settings.memory || this.memory) {
-        const memory = loadMemory(this.engine, this.id);
-        if (memory) {
-          system += '\n\n';
-          system += '## Memory\n';
-          system += memory + '\n';
-          system += 'These memories were auto-loaded. Use the remember tool to save new durable facts.';
-          logger.debug('[Agent.makeChat]', 'memory:', memory);
-        }
-      }
-    } // memories
+    // identity only: date/time and memory are injected per turn as a transient
+    // user block, so the system prompt stays stable and cacheable
+    const system: string = this.identity || '';
 
     return {
       id      : chatId || '',
@@ -101,6 +79,22 @@ export class Agent {
       call    : 'auto',
       updated : Date.now(),
     } as Chat;
+  }
+
+  // transient context block: fresh date/time every turn plus the latest memory
+  // notes. injected into a fork of the chat, never persisted.
+  private buildContext(): string {
+    const lines = ['## Context', `- Date/Time: ${new Date().toUTCString()}`];
+
+    if (this.engine.config.settings.memory || this.memory) {
+      const memory = loadMemory(this.engine, this.id);
+      if (memory) {
+        lines.push('', '## Memory', memory, '', 'Use the `remember` tool to save durable facts.');
+        logger.debug('[Agent.buildContext]', 'memory:', memory);
+      }
+    }
+
+    return `[Auto-loaded context, not a user request]\n\n${lines.join('\n')}`;
   }
 
   // save chat to cache (and persist it to ~/.marvin/chats/<chatId>.json)
@@ -119,7 +113,9 @@ export class Agent {
     }
   }
 
-  // pack chat history: collapse closed conversations, trim the active one when over cap
+  // pack chat history: collapse closed conversations, then keep the total
+  // bounded (system + turns). eviction is chunked (HIGH -> LOW) so the history
+  // prefix stays stable between evictions and remains cache-friendly.
   packChat(chat: Chat): void {
     logger.debug('[Agent.packChat]', chat.id, chat.messages.length, 'messages');
 
@@ -129,63 +125,73 @@ export class Agent {
     const system = messages[0]?.role === 'system' ? messages[0] : undefined;
     const body = system ? messages.slice(1) : messages;
 
-    // find the user messages that start each conversation
-    const userIdx = body.reduce<number[]>((acc, m, i) => (m.role === 'user' ? [...acc, i] : acc), []);
+    // split into turns at every user message; anything before the first user
+    // message is junk (orphan tool results) and is dropped
+    const starts = body.reduce<number[]>((acc, m, i) => {
+      if (m.role === 'user') acc.push(i);
+      return acc;
+    }, []);
+    if (starts.length === 0) return;
 
-    // stage 1: collapse every closed conversation (user .. just before the next user)
-    // to its user message + last assistant reply, stripping tool calls and tool results
-    const packed: Message[] = [];
-    if (userIdx.length > 1) {
-      for (let u = 0; u < userIdx.length - 1; u++) {
-        // from #u user message to next user message
-        const segment = body.slice(userIdx[u]!, userIdx[u + 1]!);
-        // find the last assistant message in the segment
-        const lastAssistant = [...segment].reverse().find((m) => m.role === 'assistant');
-        // add user message
-        packed.push(segment[0]!);
-        // if there is an assistant message, add the rest
-        if (lastAssistant) {
-          const { tools, ...rest } = lastAssistant;
-          packed.push(rest);
-        }
-      }
-    }
+    const turns = starts.map((start, i) => body.slice(start, starts[i + 1] ?? body.length));
+
+    // stage 1: collapse every closed turn (user .. just before the next user)
+    // to its user message + last assistant reply, stripping tools/results
+    const closed = turns.slice(0, -1).map((turn) => {
+      const user = turn[0]!;
+      const lastAssistant = [...turn].reverse().find((m) => m.role === 'assistant');
+      if (!lastAssistant) return [user];
+
+      const { tools, ...rest } = lastAssistant;
+      return [user, rest];
+    });
 
     // active conversation: last user message + everything after it
-    // (with a single conversation the whole body is active, leading messages included)
-    const activeStart = userIdx.length > 1 ? userIdx[userIdx.length - 1]! : 0;
-    let active = body.slice(activeStart);
+    let active = turns[turns.length - 1]!;
 
-    // stage 2: trim the active conversation only when the chat is at/over the cap,
-    // removing the first assistant batch (assistant + its tool results) at a time
-    while ((system ? 1 : 0) + active.length >= constants.MAX_CHAT_MESSAGES) {
-      const firstAssistant = active.findIndex((m) => m.role === 'assistant');
-      if (firstAssistant === -1) break;
-      // the batch runs until the next assistant message (exclusive)
-      let batchEnd = firstAssistant + 1;
-      // find the next assistant message
-      while (batchEnd < active.length && active[batchEnd]!.role !== 'assistant')
-        batchEnd++;
-      // never remove the last assistant batch: system + user + last exchange must survive
-      if (active.slice(batchEnd).some((m) => m.role === 'assistant')) {
-        // continue to reduce the active [] until there's no more assistant messages after
-        active = [...active.slice(0, firstAssistant), ...active.slice(batchEnd)];
-      } else {
-        // is no more assistant messages after the batch, stop = found the last batch
-        break;
+    const count = (groups: Message[][]) => groups.reduce((n, group) => n + group.length, 0);
+    let total = (system ? 1 : 0) + count(closed) + active.length;
+
+    // stage 2a: drop whole oldest turns until the chat is back at LOW. only
+    // triggered at HIGH, so the prefix changes roughly every few turns.
+    if (total > constants.MAX_CHAT_MESSAGES_HIGH) {
+      while (total > constants.MAX_CHAT_MESSAGES && closed.length > 0) {
+        total -= closed.shift()!.length;
       }
     }
 
-    chat.messages = system ? [system, ...packed, ...active] : [...packed, ...active];
+    // stage 2b: the active turn alone can exceed HIGH (e.g. a long tool loop).
+    // trim its oldest assistant batches (assistant + tool results), never the
+    // last assistant batch.
+    while (total > constants.MAX_CHAT_MESSAGES_HIGH) {
+      const firstAssistant = active.findIndex((m) => m.role === 'assistant');
+      if (firstAssistant === -1) break;
 
-    // TODO
-    // drop tool messages left without their assistant tool_calls parent right
-    // after the trim point: APIs reject tool responses with no matching
-    // tool_calls message before them
-    // let keep = chat.messages[0]?.role === 'system' ? 1 : 0;
-    // let scan = keep; // = 1
-    // while (scan < chat.messages.length && chat.messages[scan]!.role === 'tool') scan++;
-    // if (scan > keep) chat.messages = [...chat.messages.slice(0, keep), ...chat.messages.slice(scan)];
+      // the batch runs until the next assistant message (exclusive)
+      let batchEnd = firstAssistant + 1;
+      while (batchEnd < active.length && active[batchEnd]!.role !== 'assistant') batchEnd++;
+
+      // keep at least the last assistant batch
+      if (!active.slice(batchEnd).some((m) => m.role === 'assistant')) break;
+
+      total -= batchEnd - firstAssistant;
+      active = [...active.slice(0, firstAssistant), ...active.slice(batchEnd)];
+    }
+
+    chat.messages = [...(system ? [system] : []), ...closed.flat(), ...active];
+
+    // stage 3: drop tool results whose assistant tool call is no longer in the
+    // window (APIs reject orphan tool messages)
+    const calls = new Set<string>();
+    const cleaned: Message[] = [];
+    for (const message of chat.messages) {
+      if (message.role === 'assistant') {
+        for (const call of message.tools || []) calls.add(call.id);
+      }
+      if (message.role === 'tool' && (!message.toolId || !calls.has(message.toolId))) continue;
+      cleaned.push(message);
+    }
+    chat.messages = cleaned;
   }
 
   // tool call: prefer the agent's own tools, fall back to engine tools with a warning
@@ -220,7 +226,7 @@ export class Agent {
   }
 
   // exec chat // agent loop
-  async sendChat(chatId: string | undefined, message: string) : Promise<Result> {
+  async sendChat(chatId: string | undefined, message: string, memorize = true) : Promise<Result> {
     try {
       logger.info('[Agent.sendChat]', `chatId=${chatId} agent=${this.id}, message=${message.slice(0, 32)}`);
 
@@ -229,6 +235,10 @@ export class Agent {
 
       // load task input as user message
       chat.messages.push({ role: 'user', content: message.trim() });
+
+      // snapshot the transient context once: a tool (remember) running mid-loop
+      // must not shift the block under the model
+      const context = this.buildContext();
 
       // AI loop: call model, execute tool calls, repeat until done
       let reply: Reply;
@@ -243,7 +253,10 @@ export class Agent {
         this.packChat(chat);
 
         // ! AI call // core of the AI loop: call model, execute tool calls, repeat until done
-        reply = await this.model.sendChat(chat);
+        // inject the transient context right before the last user message; the
+        // real transcript (and what gets persisted) stays clean.
+        const messages = injectContext(chat.messages, context);
+        reply = await this.model.sendChat({ ...chat, messages });
         // count usage
         usage += reply.usage.completion + reply.usage.prompt;
         // empty when no content & no tools
@@ -287,8 +300,10 @@ export class Agent {
       // save chat to cache
       this.saveChat(chatId, chat);
 
-      // auto-memorize: force a single remember call summarizing this chat
-      await this.sendTool(chatId, 'remember');
+      // auto-memorize: force a single remember call summarizing this chat.
+      // stateless chats (tasks) have no conversation to summarize, and task
+      // context must not crowd the agent-wide memory, so they skip it.
+      if (memorize && chatId) await this.sendTool(chat, 'remember');
 
       logger.debug('[Agent.sendChat]', `chatId=${chatId} agent=${this.id}, reply=${reply?.message?.content?.slice(0, 32)}`);
       return { content: (reply?.message?.content || '').trim(), steps: steps, usage: usage };
@@ -300,11 +315,10 @@ export class Agent {
 
   // force a single tool call: ask the LLM to summarize this chat and
   // persist it via the tool (currently only remember is supported).
-  // resolves the chat via loadChat so it can be called from anywhere
-  // with just a chatId; runs on a forked chat so the saved transcript
-  // is never polluted. returns true when something was memorized.
-  async sendTool(chatId: string | undefined, tool: string) : Promise<boolean> {
-    logger.debug('[Agent.sendTool]', `chatId=${chatId} agent=${this.id} tool=${tool}`);
+  // runs on a forked chat so the saved transcript is never polluted.
+  // returns true when something was memorized.
+  async sendTool(chat: Chat, tool: string) : Promise<boolean> {
+    logger.debug('[Agent.sendTool]', `chatId=${chat.id} agent=${this.id} tool=${tool}`);
 
     // auto-memorize only when memory is enabled
     if (!(this.engine.config.settings.memory || this.memory)) {
@@ -317,8 +331,6 @@ export class Agent {
         logger.warn('[Agent.sendTool]', `tool ${tool} not found, skipping auto-memorize`);
         return false;
       }
-
-      const chat = this.loadChat(chatId);
 
       // fork the chat: full history for context, but only the forced tool exposed
       const fork: Chat = {

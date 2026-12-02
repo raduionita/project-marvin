@@ -27,13 +27,13 @@ A general-purpose AI assistant daemon: agents run scheduled tasks, each task see
 - `marvin.service` - systemd unit file.
 - `agents/<agent>/IDENTITY.md` - agent identities.
 - `tasks/<task>/TASK.md` - task prompts (TASK.md seeds the AI loop).
-- `agents/<agent>/memories.json` - persistent memory scoped per agent, written by the `remember` tool (capped at last 10, `{timestamp, note}`) and auto-injected into the system prompt.
+- `agents/<agent>/memories.json` - persistent memory scoped per agent, written by the `remember` tool (capped at last 10, `{timestamp, note}`); loaded into a transient user context block each turn (never the persisted system prompt).
 - `skills/*.md`, `tools/*.ts` - user-defined skills and tools (snake_case) that mirror the built-in folders.
 
 ## Core concepts and flows
 - **Registration pattern**: every `channels/`, `models/`, `tools/`, `systems/`, `skills/`, `commands/` folder has an `index.ts` that lists its files by scanning the directory (skipping `.test.ts`, `.mock.ts`, `.d.ts`). To add a component: create the file, export `default`, done - no registry edits.
 - **The AI loop** (`Agent.sendChat` in `src/agent.ts`): keep chat history bounded (`packChat`) -> `model.execChat(chat)` -> persist assistant reply -> execute each tool call, pushing results back as `role: 'tool'` messages -> repeat until `end_chat`, max steps, or truncation (`reply.finish === 'length'`).
-- **Scheduling**: tasks run on schedules (`execMonitor`/`execSweep`) and each run reschedules itself; `serve` is the daemon that keeps this alive.
+- **Scheduling**: tasks run on schedules (`execMonitor`/`execSweep`) and each run reschedules itself; `serve` is the daemon that keeps this alive. Tasks are stateless by default; `continuous: true` reuses `task-<agentId>-<taskId>` between runs (exempt from the idle sweep while enabled). Task runs skip auto-memorize.
 - **Testing**: `bun test` (files `*.test.ts`, mocks in `*.mock.ts`) and `npx tsc --noEmit` for type checks.
 
 ## Conventions

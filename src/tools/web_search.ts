@@ -11,6 +11,18 @@ import * as constants from '../constants.js';
 const SEARCH_START_TAG = "DDG.pageLayout.load('d',";
 const SEARCH_END_TAG = ");DDG.duckbar.loadModule";
 
+// bound a promise so a hung page/cdp call cannot block the tool forever
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
 export default class WebSearchTool extends Tool {
   public meta: ToolMeta = {
     type: 'function',
@@ -115,9 +127,41 @@ export default class WebSearchTool extends Tool {
 
       await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 5_000 });
 
-      // after the html/doc is loaded, duck requests d.js that contains the search results
-      const script = await page.waitForResponse((response) => response.url().includes(src), { timeout: 5_000 });
-      const text = await script.text();
+      // after the html/doc is loaded, duck requests d.js that contains the search results.
+      // obscura may not expose the response body over CDP, so fall back to the
+      // rendered DOM instead of reporting "no results".
+      let text: string;
+      try {
+        text = await withTimeout((async () => {
+          const script = await page!.waitForResponse((response) => response.url().includes(src), { timeout: 5_000 });
+          return await script.text();
+        })(), 5_000, 'd.js response timed out');
+      } catch (err) {
+        logger.debug('[WebSearchTool.callWeb]', 'd.js unavailable, falling back to DOM:', readError(err));
+
+        const links = await withTimeout(
+          page.evaluate(() => Array.from(document.querySelectorAll('a.result__a, a[data-testid="result-title-a"]')).map((anchor) => {
+            const a = anchor as HTMLAnchorElement;
+            return { title: a.textContent || '', link: a.href };
+          })),
+          5_000,
+          'DOM fallback timed out',
+        );
+
+        if (links.length > 0) {
+          await page.close();
+          return {
+            description: `${links.length} results`,
+            results: links.map((o) => ({
+              title: this.turndown.turndown(o.title),
+              body: '',
+              link: o.link,
+            })),
+          };
+        }
+
+        throw err;
+      }
 
       // done with the page
       await page.close();
@@ -202,8 +246,16 @@ export default class WebSearchTool extends Tool {
       if (!vqd) throw new Error('no images found on the page');
 
       // i.js is an XHR endpoint returning raw JSON - fetch it from the page
-      // context (page.addScriptTag is not part of obscura's documented surface)
-      text = await page.evaluate(async (url: string) => ((await fetch(url)).text()), `https://${src}?o=json&q=${query}&vqd=${vqd}`);
+      // context (page.addScriptTag is not part of obscura's documented surface).
+      // the in-page race bounds a stalled request; navigation timeouts do not apply.
+      text = await page.evaluate(
+        (url: string, timeout: number) => Promise.race([
+          fetch(url).then((response) => response.text()),
+          new Promise<string>((_, reject) => setTimeout(() => reject(new Error(`fetch timed out after ${timeout}ms`)), timeout)),
+        ]),
+        `https://${src}?o=json&q=${query}&vqd=${vqd}`,
+        constants.BROWSER_SEARCH_FETCH_TIMEOUT_MS,
+      );
 
       // done with the page
       await page.close();
@@ -273,8 +325,16 @@ export default class WebSearchTool extends Tool {
       const vqd = await page.evaluate(() => (window as unknown as { vqd: string }).vqd);
       if (!vqd) throw new Error('no news found on the page');
 
-      // news.js is an XHR endpoint returning raw JSON - fetch it from the page context
-      text = await page.evaluate(async (url: string) => ((await fetch(url)).text()), `https://${src}?o=json&q=${query}&vqd=${vqd}`);
+      // news.js is an XHR endpoint returning raw JSON - fetch it from the page
+      // context. the in-page race bounds a stalled request.
+      text = await page.evaluate(
+        (url: string, timeout: number) => Promise.race([
+          fetch(url).then((response) => response.text()),
+          new Promise<string>((_, reject) => setTimeout(() => reject(new Error(`fetch timed out after ${timeout}ms`)), timeout)),
+        ]),
+        `https://${src}?o=json&q=${query}&vqd=${vqd}`,
+        constants.BROWSER_SEARCH_FETCH_TIMEOUT_MS,
+      );
 
       // done with the page
       await page.close();

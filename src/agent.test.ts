@@ -550,44 +550,44 @@ test('packChat leaves a short chat without a system message untouched', () => {
   expect(chat.messages).toEqual([userMsg('hi'), assistantMsg('hello')]);
 });
 
-test('packChat trims the first assistant batch of the active conversation at the cap', () => {
+test('packChat trims the first assistant batch only above the high cap', () => {
   const agent = packAgent();
   const chat = chatWith([
     sysMsg(), 
     userMsg('do it'), 
-    ...Array.from({ length: 6 }, (_, b) => [
+    ...Array.from({ length: 8 }, (_, b) => [
       assistantMsg(`a${b + 1}`, toolCalls(`t${b + 1}`)),
       toolMsg(`t${b + 1}`),
       toolMsg(`t${b + 1}`),
       toolMsg(`t${b + 1}`),
     ]).flat()
-  ]);
+  ]); // 34 messages: over MAX_CHAT_MESSAGES_HIGH
 
   agent.packChat(chat);
 
   // the first batch (a1 + its tool results) is removed, everything else stays
-  expect(chat.messages.length).toBe(22);
+  expect(chat.messages.length).toBe(30);
   expect(chat.messages[0]).toEqual(sysMsg());
   expect(chat.messages[1]).toEqual(userMsg('do it'));
   expect(chat.messages[2]).toEqual(assistantMsg('a2', toolCalls('t2')));
   expect(chat.messages[3]).toEqual(toolMsg('t2'));
-  expect(chat.messages[chat.messages.length - 1]).toEqual(toolMsg('t6'));
+  expect(chat.messages[chat.messages.length - 1]).toEqual(toolMsg('t8'));
   // assistants inside the active conversation keep their tool calls
   expect(chat.messages[2]!.tools).toEqual(toolCalls('t2'));
 });
 
-test('packChat never trims below the last assistant batch', () => {
+test('packChat never trims the last assistant batch even above the high cap', () => {
   const agent = packAgent();
   const chat = chatWith([
     sysMsg(),
     userMsg('do it'),
     assistantMsg('a1', toolCalls('t1')),
-    ...Array.from({ length: 22 }, () => toolMsg('t1')),
-  ]); // 25 messages, a single assistant batch
+    ...Array.from({ length: 30 }, () => toolMsg('t1')),
+  ]); // 33 messages, a single assistant batch
 
   agent.packChat(chat);
 
-  expect(chat.messages.length).toBe(25);
+  expect(chat.messages.length).toBe(33);
   expect(chat.messages[2]).toEqual(assistantMsg('a1', toolCalls('t1')));
   expect(chat.messages[chat.messages.length - 1]).toEqual(toolMsg('t1'));
 });
@@ -704,13 +704,13 @@ test('packChat drops leading tool messages when collapsing conversations', () =>
   ]);
 });
 
-test('packChat keeps leading tool messages when there is only one conversation', () => {
+test('packChat drops leading orphan tool messages even with a single conversation', () => {
   const agent = packAgent();
   const chat = chatWith([toolMsg('t0'), userMsg('only'), assistantMsg('hi')]);
 
   agent.packChat(chat);
 
-  expect(chat.messages).toEqual([toolMsg('t0'), userMsg('only'), assistantMsg('hi')]);
+  expect(chat.messages).toEqual([userMsg('only'), assistantMsg('hi')]);
 });
 
 test('packChat allows collapsed pairs to exceed the cap instead of dropping them', () => {
@@ -733,7 +733,7 @@ test('packChat allows collapsed pairs to exceed the cap instead of dropping them
   expect(chat.messages[chat.messages.length - 1]).toEqual(assistantMsg('hi'));
 });
 
-test('packChat trims the active conversation even when collapsed conversations precede it', () => {
+test('packChat drops old closed turns before trimming the active conversation', () => {
   const agent = packAgent();
   const chat = chatWith([
     sysMsg(),
@@ -741,24 +741,96 @@ test('packChat trims the active conversation even when collapsed conversations p
     assistantMsg('done-1', toolCalls('t1')),
     toolMsg('t1'),
     userMsg('current'),
-    ...Array.from({ length: 6 }, (_, b) => [
+    ...Array.from({ length: 8 }, (_, b) => [
       assistantMsg(`a${b + 1}`, toolCalls(`t${b + 1}`)),
       toolMsg(`t${b + 1}`),
       toolMsg(`t${b + 1}`),
       toolMsg(`t${b + 1}`),
     ]).flat(),
-  ]); // 1 + 3 + 1 + 24 = 29 messages
+  ]); // 37 messages
 
   agent.packChat(chat);
 
-  // collapse -> 28, trim a1 batch -> 24, still at cap -> trim a2 batch -> 20
-  expect(chat.messages.length).toBe(24);
+  // evict the closed turn (2), then trim a1's batch (4) -> 30
+  expect(chat.messages.length).toBe(30);
   expect(chat.messages[0]).toEqual(sysMsg());
-  expect(chat.messages[1]).toEqual(userMsg('first'));
-  expect(chat.messages[2]).toEqual(assistantMsg('done-1')); // tools stripped
-  expect(chat.messages[3]).toEqual(userMsg('current'));
-  expect(chat.messages[4]).toEqual(assistantMsg('a2', toolCalls('t2')));
-  expect(chat.messages[chat.messages.length - 1]).toEqual(toolMsg('t6'));
+  expect(chat.messages[1]).toEqual(userMsg('current'));
+  expect(chat.messages[2]).toEqual(assistantMsg('a2', toolCalls('t2')));
+  expect(chat.messages[chat.messages.length - 1]).toEqual(toolMsg('t8'));
+});
+
+test('packChat evicts whole old turns from high down to low', () => {
+  const agent = packAgent();
+  const messages: Chat['messages'] = [sysMsg()];
+  for (let i = 0; i < 18; i++) {
+    messages.push(userMsg(`q${i}`), assistantMsg(`a${i}`, toolCalls(`t${i}`)), toolMsg(`t${i}`));
+  }
+  messages.push(userMsg('current'), assistantMsg('hi'));
+  const chat = chatWith(messages); // 1 + 54 + 2 = 57 -> collapsed 1 + 36 + 2 = 39
+
+  agent.packChat(chat);
+
+  // collapse first (39), then drop whole pairs until <= LOW (24): 8 pairs go
+  expect(chat.messages.length).toBe(23);
+  expect(chat.messages[0]).toEqual(sysMsg());
+  expect(chat.messages[1]).toEqual(userMsg('q8'));
+  expect(chat.messages[2]).toEqual(assistantMsg('a8')); // tools stripped
+  expect(chat.messages[chat.messages.length - 2]).toEqual(userMsg('current'));
+  expect(chat.messages[chat.messages.length - 1]).toEqual(assistantMsg('hi'));
+});
+
+test('packChat is idempotent and does not evict again below the high cap', () => {
+  const agent = packAgent();
+  const messages: Chat['messages'] = [sysMsg()];
+  for (let i = 0; i < 18; i++) {
+    messages.push(userMsg(`q${i}`), assistantMsg(`a${i}`), toolMsg(`t${i}`));
+  }
+  messages.push(userMsg('current'), assistantMsg('hi'));
+  const chat = chatWith(messages);
+
+  agent.packChat(chat);
+  const once = JSON.stringify(chat.messages);
+  agent.packChat(chat);
+
+  // 21 messages is below HIGH: the second pass changes nothing
+  expect(JSON.stringify(chat.messages)).toBe(once);
+});
+
+test('packChat keeps a long continuous chat bounded', () => {
+  const agent = packAgent();
+  const messages: Chat['messages'] = [sysMsg()];
+  for (let i = 0; i < 50; i++) {
+    messages.push(userMsg(`q${i}`), assistantMsg(`a${i}`));
+  }
+  const chat = chatWith(messages); // 101 messages
+
+  agent.packChat(chat);
+
+  // collapsed 1 + 98 + 2 = 101, then evicted to <= 24
+  expect(chat.messages.length).toBe(23);
+  expect(chat.messages[0]).toEqual(sysMsg());
+  expect(chat.messages[chat.messages.length - 2]).toEqual(userMsg('q49'));
+  expect(chat.messages[chat.messages.length - 1]).toEqual(assistantMsg('a49'));
+});
+
+test('packChat drops orphan tool results with no matching assistant call', () => {
+  const agent = packAgent();
+  const chat = chatWith([
+    sysMsg(),
+    userMsg('do it'),
+    assistantMsg('no tools here'),
+    toolMsg('orphan'),
+    assistantMsg('done'),
+  ]);
+
+  agent.packChat(chat);
+
+  expect(chat.messages).toEqual([
+    sysMsg(),
+    userMsg('do it'),
+    assistantMsg('no tools here'),
+    assistantMsg('done'),
+  ]);
 });
 
 // ==================== saveChat / loadChat / makeChat tests ====================
@@ -811,7 +883,10 @@ test('makeChat creates a fresh chat (with system prompt) when none was saved', (
   expect(chat.id).toBe('never-saved');
   const prompt = chat.messages[0]!.content as string;
   expect(prompt).toContain('my identity');
-  expect(prompt).toContain('\n\n---');
+  // the system prompt is identity-only: context/memory ride in a transient block
+  expect(prompt).not.toContain('\n\n---');
+  expect(prompt).not.toContain('## Context');
+  expect(prompt).not.toContain('## Memory');
   // no tool catalog in the system prompt (tools ride in chat.tools)
   expect(prompt).not.toContain('## Tools');
   expect(prompt).not.toContain('## MCPs');
@@ -828,12 +903,12 @@ test('makeChat seeds only the identity', () => {
   const agent = new Agent(engine, { memory: false, identity: 'my identity' });
 
   const prompt = agent.loadChat('chat-1').messages[0]!.content as string;
-  expect(prompt).toContain('my identity');
-  expect(prompt).toContain('\n\n---');
+  expect(prompt).toBe('my identity');
+  expect(prompt).not.toContain('\n\n---');
   expect(prompt).not.toContain('## Tools');
 });
 
-test('makeChat renders a memory block when memory notes exist', () => {
+test('makeChat never embeds memory notes in the system prompt', () => {
   const engine = mockEngine();
   const mem = join(engine.work, 'agents', 'marvin');
   mkdirSync(mem, { recursive: true });
@@ -847,10 +922,10 @@ test('makeChat renders a memory block when memory notes exist', () => {
   const chat = agent.loadChat('chat-1');
   const prompt = chat.messages[0]!.content as string;
 
-  expect(prompt).toContain('## Memory');
-  expect(prompt).toContain('Prefers concise answers');
-  expect(prompt).toContain('Ship marvin 1.0');
-  expect(prompt).toContain('\n\n---');
+  expect(prompt).not.toContain('## Memory');
+  expect(prompt).not.toContain('Prefers concise answers');
+  expect(prompt).not.toContain('Ship marvin 1.0');
+  expect(prompt).not.toContain('\n\n---');
   expect(prompt).not.toContain('## Tools');
   rmSync(engine.work, { recursive: true, force: true });
 });
@@ -860,9 +935,9 @@ test('makeChat omits the memory block when memory is disabled', () => {
   const agent = new Agent(engine, { memory: false, identity: 'my identity' });
 
   const prompt = agent.loadChat('chat-1').messages[0]!.content as string;
-  expect(prompt).toContain('my identity');
+  expect(prompt).toBe('my identity');
   expect(prompt).not.toContain('## Memory');
-  expect(prompt).toContain('\n\n---');
+  expect(prompt).not.toContain('\n\n---');
   expect(prompt).not.toContain('## Tools');
   rmSync(engine.work, { recursive: true, force: true });
 });
@@ -881,7 +956,7 @@ test('makeChat has no MCPs block even when mcps are loaded', () => {
   const prompt = agent.loadChat('chat-1').messages[0]!.content as string;
 
   expect(prompt).toContain('my identity');
-  expect(prompt).toContain('\n\n---');
+  expect(prompt).not.toContain('\n\n---');
   expect(prompt).not.toContain('## MCPs');
   expect(prompt).not.toContain('my_mcp__my_tool');
   expect(prompt).not.toContain('## Tools');
@@ -894,7 +969,7 @@ test('makeChat omits MCP block when no mcps are configured', () => {
   const prompt = agent.loadChat('chat-1').messages[0]!.content as string;
   expect(prompt).toContain('my identity');
   expect(prompt).not.toContain('## MCPs');
-  expect(prompt).toContain('\n\n---');
+  expect(prompt).not.toContain('\n\n---');
   expect(prompt).not.toContain('## Tools');
   rmSync(engine.work, { recursive: true, force: true });
 });
@@ -994,6 +1069,15 @@ class QueueModel extends Model {
   }
 }
 
+class CapturingModel extends QueueModel {
+  public chats: Chat[] = [];
+  override async sendChat(chat: Chat): Promise<Reply> {
+    // snapshot: sendChat mutates the real chat, the payload it sent must not
+    this.chats.push(JSON.parse(JSON.stringify(chat)) as Chat);
+    return super.sendChat(chat);
+  }
+}
+
 function rememberReply(content: string): Reply {
   return {
     id: 'reply-remember',
@@ -1018,6 +1102,16 @@ function stopReply(content: string): Reply {
   } as Reply;
 }
 
+function toolCallReply(id: string, name: string): Reply {
+  return {
+    id: 'reply-tool',
+    stop: false,
+    finish: 'tool_calls',
+    usage: { completion: 5, prompt: 10 },
+    message: { role: 'assistant', content: '', tools: [{ id, name, arguments: {} }] },
+  } as Reply;
+}
+
 function memoriesFile(engine: Engine, agentId: string): string {
   return join(engine.work, 'agents', agentId, 'memories.json');
 }
@@ -1032,7 +1126,7 @@ test('sendTool executes a forced remember call and saves memory without pollutin
 
   const chat = agent.loadChat('mem-1');
   const before = chat.messages.length;
-  const ok = await agent.sendTool('mem-1', 'remember');
+  const ok = await agent.sendTool(chat, 'remember');
 
   expect(ok).toBe(true);
   const entries = JSON.parse(readFileSync(memoriesFile(engine, 'marvin'), 'utf-8'));
@@ -1052,8 +1146,8 @@ test('sendTool returns false when the model makes no remember call', async () =>
   engine.config.settings.memory = true;
   (engine.models['mock.model'] as MockModel).setReply(stopReply('nothing to save'));
 
-  agent.loadChat('mem-2');
-  const ok = await agent.sendTool('mem-2', 'remember');
+  const chat = agent.loadChat('mem-2');
+  const ok = await agent.sendTool(chat, 'remember');
 
   expect(ok).toBe(false);
   expect(existsSync(memoriesFile(engine, 'marvin'))).toBe(false);
@@ -1066,8 +1160,8 @@ test('sendTool returns false when memory is disabled', async () => {
   engine.tools['remember'] = new RememberTool(engine);
   agent.tools['remember'] = engine.tools['remember']!;
 
-  agent.loadChat('mem-3');
-  const ok = await agent.sendTool('mem-3', 'remember');
+  const chat = agent.loadChat('mem-3');
+  const ok = await agent.sendTool(chat, 'remember');
 
   expect(ok).toBe(false);
   expect((engine.models['mock.model'] as MockModel).callCount).toBe(0);
@@ -1080,8 +1174,8 @@ test('sendTool returns false when the remember tool is not installed', async () 
   const agent = engine.agents['marvin']!;
   engine.config.settings.memory = true;
 
-  agent.loadChat('mem-4');
-  const ok = await agent.sendTool('mem-4', 'remember');
+  const chat = agent.loadChat('mem-4');
+  const ok = await agent.sendTool(chat, 'remember');
 
   expect(ok).toBe(false);
   expect((engine.models['mock.model'] as MockModel).callCount).toBe(0);
@@ -1121,5 +1215,122 @@ test('sendChat skips auto-memorize when memory is disabled', async () => {
 
   expect((engine.models['mock.model'] as MockModel).callCount).toBe(1);
   expect(existsSync(memoriesFile(engine, 'marvin'))).toBe(false);
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('sendChat injects context before the last user message and never persists it', async () => {
+  const engine = buildTestEngine();
+  const agent = engine.agents['marvin']!;
+  engine.config.settings.memory = false;
+  const model = new CapturingModel(engine, [stopReply('done')]);
+  agent.model = model;
+
+  await agent.sendChat('ctx-1', 'hello');
+
+  const sent = model.chats[0]!;
+  expect(sent.messages[0]!.role).toBe('system');
+  expect(sent.messages[1]!.role).toBe('user');
+  expect(String(sent.messages[1]!.content)).toContain('[Auto-loaded context, not a user request]');
+  expect(String(sent.messages[1]!.content)).toContain('## Context');
+  expect(String(sent.messages[1]!.content)).toContain('Date/Time:');
+  expect(sent.messages[2]).toEqual({ role: 'user', content: 'hello' });
+
+  // the persisted transcript keeps only the real conversation
+  const saved = agent.loadChat('ctx-1');
+  expect(saved.messages.map((m) => m.role)).toEqual(['system', 'user', 'assistant']);
+  expect(saved.messages[1]).toEqual({ role: 'user', content: 'hello' });
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('sendChat keeps the same context across tool-loop rounds', async () => {
+  const engine = buildTestEngine();
+  const agent = engine.agents['marvin']!;
+  agent.tools['mock_tool'] = new MockTool(engine);
+  engine.config.settings.memory = false;
+  const model = new CapturingModel(engine, [toolCallReply('m1', 'mock_tool'), stopReply('done')]);
+  agent.model = model;
+
+  await agent.sendChat('ctx-2', 'hello');
+
+  expect(model.chats.length).toBe(2);
+  expect(model.chats[0]!.messages[1]!.content).toBe(model.chats[1]!.messages[1]!.content);
+  expect(model.chats[1]!.messages[2]).toEqual({ role: 'user', content: 'hello' });
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('sendChat includes memory notes in the transient context only', async () => {
+  const engine = buildTestEngine();
+  const agent = engine.agents['marvin']!;
+  engine.config.settings.memory = true;
+  const mem = join(engine.work, 'agents', 'marvin');
+  mkdirSync(mem, { recursive: true });
+  writeFileSync(join(mem, 'memories.json'), JSON.stringify([
+    { timestamp: 1, note: 'Prefers concise answers' },
+  ]));
+
+  const model = new CapturingModel(engine, [stopReply('done')]);
+  agent.model = model;
+
+  await agent.sendChat('ctx-3', 'hello', false);
+
+  const sent = model.chats[0]!;
+  const system = String(sent.messages[0]!.content);
+  const context = String(sent.messages[1]!.content);
+  expect(system).not.toContain('Prefers concise answers');
+  expect(context).toContain('## Memory');
+  expect(context).toContain('Prefers concise answers');
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('sendChat does not auto-memorize a stateless chat', async () => {
+  const engine = buildTestEngine();
+  const agent = engine.agents['marvin']!;
+  engine.tools['remember'] = new RememberTool(engine);
+  agent.tools['remember'] = engine.tools['remember']!;
+  engine.config.settings.memory = true;
+  const queue = new QueueModel(engine, [stopReply('done'), rememberReply('should not save')]);
+  agent.model = queue;
+
+  await agent.sendChat(undefined, 'task tick');
+
+  expect(queue.callCount).toBe(1);
+  expect(existsSync(memoriesFile(engine, 'marvin'))).toBe(false);
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('sendChat skips auto-memorize when memorize is false', async () => {
+  const engine = buildTestEngine();
+  const agent = engine.agents['marvin']!;
+  engine.tools['remember'] = new RememberTool(engine);
+  agent.tools['remember'] = engine.tools['remember']!;
+  engine.config.settings.memory = true;
+  const queue = new QueueModel(engine, [stopReply('done'), rememberReply('should not save')]);
+  agent.model = queue;
+
+  await agent.sendChat('ctx-4', 'hello', false);
+
+  expect(queue.callCount).toBe(1);
+  expect(existsSync(memoriesFile(engine, 'marvin'))).toBe(false);
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('sendChat auto-memorizes from the real conversation', async () => {
+  const engine = buildTestEngine();
+  const agent = engine.agents['marvin']!;
+  engine.tools['remember'] = new RememberTool(engine);
+  agent.tools['remember'] = engine.tools['remember']!;
+  engine.config.settings.memory = true;
+  const model = new CapturingModel(engine, [stopReply('done'), rememberReply('liked tea')]);
+  agent.model = model;
+
+  await agent.sendChat('ctx-5', 'hello');
+
+  expect(model.chats.length).toBe(2);
+  const fork = model.chats[1]!;
+  expect(fork.messages.some((m) => m.role === 'user' && m.content === 'hello')).toBe(true);
+  expect(fork.messages.some((m) => m.role === 'assistant' && m.content === 'done')).toBe(true);
+  expect(String(fork.messages[fork.messages.length - 1]!.content)).toContain('Summarize anything worth remembering');
+  const entries = JSON.parse(readFileSync(memoriesFile(engine, 'marvin'), 'utf-8'));
+  expect(entries[0].note).toBe('liked tea');
   rmSync(engine.work, { recursive: true, force: true });
 });

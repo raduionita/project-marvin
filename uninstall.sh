@@ -25,14 +25,16 @@ remove_path() {
   if [ -L "$path" ] || [ -f "$path" ]; then
     if rm -f "$path"; then
       info "  Removed $label: $path"
-    else
-      warn "  Could not remove $path"
+      return 0
     fi
+    warn "  Could not remove $path"
+    return 1
   elif [ -e "$path" ]; then
     warn "  $path exists but is not a regular file. Skipping."
-  else
-    info "  $path not found (already removed)."
+    return 1
   fi
+  info "  $path not found (already removed)."
+  return 0
 }
 
 # ── Parse arguments ──────────────────────────────────────────────────────────
@@ -46,13 +48,15 @@ done
 
 # ── Step 1: Remove the shell wrapper ─────────────────────────────────────────
 info "Removing wrapper at $WRAPPER_PATH..."
-remove_path "$WRAPPER_PATH" "wrapper"
+remove_path "$WRAPPER_PATH" "wrapper" || true
 
 # Older installs used /usr/local/bin/marvin; only remove it when it points at
 # a Marvin installation, never an unrelated user file.
 info "Checking legacy wrapper at $LEGACY_SYMLINK..."
 if [ -L "$LEGACY_SYMLINK" ] && readlink "$LEGACY_SYMLINK" | grep -q 'marvin'; then
-  remove_path "$LEGACY_SYMLINK" "legacy wrapper"
+  if ! remove_path "$LEGACY_SYMLINK" "legacy wrapper"; then
+    warn "  Remove it manually with: sudo rm -f $LEGACY_SYMLINK"
+  fi
 else
   info "  Legacy wrapper not found (already removed)."
 fi

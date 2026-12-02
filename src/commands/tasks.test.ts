@@ -51,6 +51,7 @@ test('tasks add writes TASK.md and persists config', async () => {
     enabled: true,
     agent: 'my-agent',
     schedule: 7200,
+    continuous: false,
   });
 
   // config file persisted too
@@ -102,6 +103,7 @@ test('tasks add skips TASK.md when prompt is blank', async () => {
     enabled: true,
     agent: 'my-agent',
     schedule: 60,
+    continuous: false,
   });
 });
 
@@ -121,5 +123,26 @@ test('tasks add persists task without extra fields', async () => {
     enabled: true,
     agent: 'my-agent',
     schedule: 60,
+    continuous: false,
+  });
+});
+
+test('tasks add persists continuous when the prompt is accepted', async () => {
+  const engine = new Engine();
+  engine.work = mkdtempSync(join(tmpdir(), 'marvin-test-'));
+  engine.config = mockConfig({
+    'my-agent': { enabled: true, model: 'openai/gpt-4o-mini', channels: {} },
+  });
+
+  const cmd = new TasksCommand(engine, []);
+  answers = ['', 'cont-task', '60', 'y'];
+  taskPromptSnippet = 'keep going';
+  await cmd.execAdd();
+
+  expect(engine.config.tasks!['cont-task']).toEqual({
+    enabled: true,
+    agent: 'my-agent',
+    schedule: 60,
+    continuous: true,
   });
 });

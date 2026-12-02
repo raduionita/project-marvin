@@ -111,6 +111,21 @@ OBSCURA_VERSION="${OBSCURA_VERSION:-0.2.6}"
 OBSCURA_VERSION="${OBSCURA_VERSION#v}"
 OBSCURA_VENDOR_DIR="$INSTALL_DIR/vendor/obscura"
 
+# Pinned SHA256 of the v0.2.6 -stealth archives. Obscura is resolved only from
+# $OBSCURA_VENDOR_DIR, so verifying the archive guarantees the stealth build
+# (the -stealth filename alone is not proof once the file is on disk).
+obscura_checksum() {
+  local arch="$1" os="$2" version="$3"
+  [ "$version" = "0.2.6" ] || return 1
+  case "${arch}-${os}" in
+    aarch64-linux)  printf '%s\n' '403b4c8e3bcf777748a870fbb32c9281e997a6c30c5f8377c17305287fc3811f' ;;
+    aarch64-macos)  printf '%s\n' '01a29bb9eb3a7eda89c036db187bbdd9a01b76d3d8e4860117c00fc881ac40bf' ;;
+    x86_64-linux)   printf '%s\n' 'ac8057374ec1b5cabb78ea2d08b2ed890d21d156a42b1ac23357fd049edc08c5' ;;
+    x86_64-macos)   printf '%s\n' '23ececed3162e337f4cce97eb3c69611b253fc32f383753bee40f817a1220953' ;;
+    *) return 1 ;;
+  esac
+}
+
 find_chrome() {
   for candidate in google-chrome google-chrome-stable chromium chromium-browser chrome; do
     if command -v "$candidate" &>/dev/null; then
@@ -130,7 +145,12 @@ find_chrome() {
 }
 
 install_obscura() {
-  local os arch url tmpfile actual
+  local os arch url tmpfile actual expected glibc
+
+  if ! printf '%s' "$OBSCURA_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+    warn "  Invalid OBSCURA_VERSION (expected X.Y.Z): $OBSCURA_VERSION"
+    return 1
+  fi
 
   case "$(uname -s)" in
     Darwin) os="macos" ;;
@@ -144,8 +164,31 @@ install_obscura() {
     *)             warn "  Unsupported architecture for Obscura: $(uname -m)"; return 1 ;;
   esac
 
+  # obscura needs glibc >= 2.35 on linux; fail before downloading ~70 MB
+  if [ "$os" = "linux" ]; then
+    glibc="$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $2}' || true)"
+    if [ -z "$glibc" ]; then
+      glibc="$(ldd --version 2>/dev/null | head -n1 | grep -oE '[0-9]+\.[0-9]+$' || true)"
+    fi
+    if [ -z "$glibc" ]; then
+      warn "  Could not detect glibc; Obscura needs glibc >= 2.35"
+      return 1
+    fi
+    if ! awk -v have="$glibc" 'BEGIN { exit !(have >= 2.35) }'; then
+      warn "  Obscura needs glibc >= 2.35 (found $glibc)"
+      return 1
+    fi
+  fi
+
   url="https://github.com/h4ckf0r0day/obscura/releases/download/v${OBSCURA_VERSION}/obscura-${arch}-${os}-stealth.tar.gz"
   info "  Downloading Obscura v${OBSCURA_VERSION} (${arch}-${os}, stealth)..."
+
+  # verify by default; OBSCURA_SHA256 is only an escape hatch for a new build
+  expected="${OBSCURA_SHA256:-$(obscura_checksum "$arch" "$os" "$OBSCURA_VERSION" || true)}"
+  if [ -z "$expected" ]; then
+    warn "  No known SHA256 for ${arch}-${os} v${OBSCURA_VERSION}; set OBSCURA_SHA256 or use Chrome"
+    return 1
+  fi
 
   mkdir -p "$OBSCURA_VENDOR_DIR" || return 1
   tmpfile="$(mktemp "${TMPDIR:-/tmp}/obscura-XXXXXX")" || return 1
@@ -156,21 +199,19 @@ install_obscura() {
     wget -q "$url" -O "$tmpfile" || { warn "  Obscura download failed: $url"; rm -f "$tmpfile"; return 1; }
   fi
 
-  if [ -n "${OBSCURA_SHA256:-}" ]; then
-    if command -v sha256sum &>/dev/null; then
-      actual="$(sha256sum "$tmpfile" | awk '{print $1}')"
-    elif command -v shasum &>/dev/null; then
-      actual="$(shasum -a 256 "$tmpfile" | awk '{print $1}')"
-    else
-      warn "  OBSCURA_SHA256 is set but no sha256sum/shasum tool is available"
-      rm -f "$tmpfile"
-      return 1
-    fi
-    if [ "$actual" != "$OBSCURA_SHA256" ]; then
-      warn "  Obscura checksum mismatch (expected $OBSCURA_SHA256, got $actual)"
-      rm -f "$tmpfile"
-      return 1
-    fi
+  if command -v sha256sum &>/dev/null; then
+    actual="$(sha256sum "$tmpfile" | awk '{print $1}')"
+  elif command -v shasum &>/dev/null; then
+    actual="$(shasum -a 256 "$tmpfile" | awk '{print $1}')"
+  else
+    warn "  Cannot verify checksum (sha256sum/shasum missing); refusing to install Obscura"
+    rm -f "$tmpfile"
+    return 1
+  fi
+  if [ "$actual" != "$expected" ]; then
+    warn "  Obscura checksum mismatch (expected $expected, got $actual)"
+    rm -f "$tmpfile"
+    return 1
   fi
 
   tar -xzf "$tmpfile" -C "$OBSCURA_VENDOR_DIR" || { warn "  Obscura archive extraction failed"; rm -f "$tmpfile"; return 1; }

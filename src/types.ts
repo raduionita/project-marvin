@@ -50,6 +50,8 @@ export interface Config {
     agent?: string;
     schedule: number;
     input?: string;
+    // reuse the task's chat between runs (default false = stateless)
+    continuous?: boolean;
   }>;
 }
 
@@ -189,6 +191,8 @@ export interface Task {
   timeout: NodeJS.Timeout | null;
   // task prompt for the LLM
   input?: string;
+  // reuse the task's chat between runs (chatId = task-<agentId>-<taskId>)
+  continuous?: boolean;
 }
 
 // chat = message history + tools

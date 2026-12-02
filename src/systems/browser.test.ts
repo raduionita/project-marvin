@@ -15,7 +15,7 @@ function tempDir(): string {
   return mkdtempSync(join(tmpdir(), 'marvin-browser-test-'));
 }
 
-test('buildServeArgs configures obscura for a private ephemeral CDP server', () => {
+test('buildServeArgs configures obscura for a local ephemeral CDP server', () => {
   expect(buildServeArgs('/tmp/ready.json', true)).toEqual([
     'serve',
     '--host', '127.0.0.1',
@@ -23,14 +23,13 @@ test('buildServeArgs configures obscura for a private ephemeral CDP server', () 
     '--ready-file', '/tmp/ready.json',
     '--workers', '1',
     '--stealth',
-    '--allow-private-network',
   ]);
 });
 
-test('buildServeArgs omits stealth when disabled', () => {
+test('buildServeArgs omits stealth when disabled and keeps the SSRF guard', () => {
   const args = buildServeArgs('/tmp/ready.json', false);
   expect(args).not.toContain('--stealth');
-  expect(args).toContain('--allow-private-network');
+  expect(args).not.toContain('--allow-private-network');
   expect(args).not.toContain('--storage-dir');
 });
 
@@ -61,17 +60,6 @@ test('readyFileToWs builds a websocket URL for IPv4 and IPv6 hosts', () => {
     .toBe('ws://[::1]:9222/devtools/browser');
 });
 
-test('resolveObscura prefers an explicit path', () => {
-  const dir = tempDir();
-  try {
-    const bin = join(dir, 'obscura');
-    writeFileSync(bin, '');
-    expect(resolveObscura(bin, join(dir, 'root'), {}, 'linux')).toBe(bin);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 test('resolveObscura finds the vendored binary under the install root', () => {
   const dir = tempDir();
   try {
@@ -79,31 +67,42 @@ test('resolveObscura finds the vendored binary under the install root', () => {
     mkdirSync(vendor, { recursive: true });
     const bin = join(vendor, 'obscura');
     writeFileSync(bin, '');
-    expect(resolveObscura(undefined, dir, {}, 'linux')).toBe(bin);
+    expect(resolveObscura(dir, 'linux')).toBe(bin);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('resolveObscura uses OBSCURA_PATH and PATH candidates', () => {
+test('resolveObscura ignores binaries outside the install root', () => {
   const dir = tempDir();
   try {
-    const explicit = join(dir, 'custom-obscura');
     const onPathDir = join(dir, 'bin');
     const onPath = join(onPathDir, 'obscura');
     mkdirSync(onPathDir, { recursive: true });
-    writeFileSync(explicit, '');
     writeFileSync(onPath, '');
 
-    expect(resolveObscura(undefined, '', { OBSCURA_PATH: explicit }, 'linux')).toBe(explicit);
-    expect(resolveObscura(undefined, '', { PATH: onPathDir }, 'linux')).toBe(onPath);
+    // no env/PATH lookup: obscura only lives inside marvin's install dir
+    expect(() => resolveObscura(join(dir, 'empty-root'), 'linux')).toThrow('obscura binary not found');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('resolveObscura uses the .exe suffix on windows', () => {
+  const dir = tempDir();
+  try {
+    const vendor = join(dir, 'vendor', 'obscura');
+    mkdirSync(vendor, { recursive: true });
+    const bin = join(vendor, 'obscura.exe');
+    writeFileSync(bin, '');
+    expect(resolveObscura(dir, 'win32')).toBe(bin);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
 test('resolveObscura throws when no binary is available', () => {
-  expect(() => resolveObscura(undefined, '', {}, 'linux')).toThrow('obscura binary not found');
+  expect(() => resolveObscura('', 'linux')).toThrow('obscura binary not found');
 });
 
 test('resolveChrome prefers explicit, CHROME_PATH, and PATH candidates', () => {
