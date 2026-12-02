@@ -95,9 +95,13 @@ export default class TasksCommand extends Command {
     const taskInput = await editor({ message: 'Write the task prompt input inside the editor:', default: '', postfix: '.md' });
 
     // ask for schedule (in seconds)
-    const taskSchedule = (await number({ message: 'Enter schedule in seconds (default 3600):', default: 3600, min: 0 })) ?? 3600;
-    if (taskSchedule < 0) {
-      logger.error('[TasksCommand.execAdd]', 'invalid schedule, must be a positive number of seconds');
+    const taskSchedule = (await number({
+      message: `Enter schedule in seconds (default ${constants.TASK_SCHEDULE_DEFAULT_SECONDS}):`,
+      default: constants.TASK_SCHEDULE_DEFAULT_SECONDS,
+      min: constants.TASK_SCHEDULE_MIN_SECONDS,
+    })) ?? constants.TASK_SCHEDULE_DEFAULT_SECONDS;
+    if (!Number.isFinite(taskSchedule) || taskSchedule < constants.TASK_SCHEDULE_MIN_SECONDS) {
+      logger.error('[TasksCommand.execAdd]', `invalid schedule, must be at least ${constants.TASK_SCHEDULE_MIN_SECONDS} second(s)`);
       return;
     }
 
@@ -154,14 +158,8 @@ export default class TasksCommand extends Command {
     this.engine.config.tasks[taskId] = taskConfig;
 
     // persist to marvin.json
-    this.saveConfig();
+    this.engine.saveConfig();
 
     logger.info(`task "${taskId}" configured for agent "${taskAgent}" (schedule: ${taskSchedule}s ${ppath ? `, prompt saved to ${ppath}` : ''}`);
-  }
-
-  saveConfig() {
-    const cpath = join(this.engine.work, 'marvin.json');
-    writeFileSync(cpath, JSON.stringify(this.engine.config, null, 2));
-    logger.info(`config updated: ${cpath}`);
   }
 }

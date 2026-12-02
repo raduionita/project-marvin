@@ -1,6 +1,5 @@
 
 import { join } from 'path';
-import { writeFileSync } from 'fs';
 
 import { input, password, select } from '../terminal';
 import { Command, Message } from "../types";
@@ -131,7 +130,7 @@ export default class ChannelsCommand extends Command {
     const cpath = join(this.engine.work, 'marvin.json');
 
     // write to config file
-    writeFileSync(cpath, JSON.stringify(this.engine.config, null, 2));
+    this.engine.saveConfig();
     
     logger.info('[ChannelsCommand.execAdd]', `channel "${channelId}" configured, config persisted to ${cpath}`);
   }
@@ -169,7 +168,7 @@ export default class ChannelsCommand extends Command {
 
     // persist to marvin.json
     const cpath = join(this.engine.work, 'marvin.json');
-    writeFileSync(cpath, JSON.stringify(this.engine.config, null, 2));
+    this.engine.saveConfig();
 
     // display the cached info from config
     const groups = this.engine.config.channels[channelId].groups || {};
@@ -223,7 +222,7 @@ export default class ChannelsCommand extends Command {
 
     // persist to marvin.json
     const cpath = join(this.engine.work, 'marvin.json');
-    writeFileSync(cpath, JSON.stringify(this.engine.config, null, 2));
+    this.engine.saveConfig();
 
     logger.info('[ChannelsCommand.execBind]', `agent "${agentId}" bound to channel "${channelId}:${groupId}", config persisted to ${cpath}`);
   }

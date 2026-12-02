@@ -1,19 +1,25 @@
-import { SocketModeClient, LogLevel, SMWebsocketError } from '@slack/socket-mode';
-import { WebClient, ChatUpdateArguments, ChatUpdateResponse, ChatPostMessageArguments, ChatPostMessageResponse, ViewsPublishResponse,ViewsOpenArguments, ViewsOpenResponse, ViewsUpdateArguments, ViewsPublishArguments} from '@slack/web-api';
-import { Channel, Command, Message, ChannelMeta } from '../types.js';
+import { SocketModeClient, LogLevel } from '@slack/socket-mode';
+import { WebClient, ChatPostMessageArguments, ChatPostMessageResponse, ViewsPublishResponse,ViewsOpenArguments, ViewsOpenResponse, ViewsUpdateArguments, ViewsPublishArguments} from '@slack/web-api';
+import { Channel, Message, ChannelMeta } from '../types.js';
 import { Agent } from '../agent.js';
 import type Engine from '../engine.js';
-import { listCommands } from '../commands/index.js';
+import { listCommands, loadCommand } from '../commands/index.js';
 import { setDefaultOutput } from '../logger.js';
 import * as constants from '../constants.js';
 import logger from '../logger.js';
-import { read } from 'node:fs';
 import { readError } from '../helpers/error.js';
 import { delay } from '../helpers/index.js';
 
 // commands that mutate/restart the daemon itself (or serve it) and are
 // therefore not callable from Slack
-export const SLASH_BLOCKED_COMMANDS = ['serve', 'reload', 'disable', 'enable', 'install', 'update'];
+export const SLASH_BLOCKED_COMMANDS = ['serve', 'reload', 'disable', 'enable', 'install', 'update', 'uninstall'];
+
+// subcommands that prompt interactively (inquirer) or start a long-lived
+// shell; they would hang the daemon from Slack, so they are rejected
+export const SLASH_BLOCKED_SUBCOMMANDS = [
+  'add', 'edit', 'remove', 'rm', 'delete', 'drop', 'chat', 'use', 'info', 'bind',
+  'tools-create', 'tools-edit',
+];
 
 export type HandlerParams = { event: { [key: string]: any }, body: Record<string, any>, ack: (response?: Record<string, unknown>) => Promise<void> };
 
@@ -300,6 +306,13 @@ export default class SlackChannel extends Channel {
 
       // find an agent that has slack configured
       const agent = this.findAgent(event.channel);
+      if (!agent) {
+        logger.error('[SlackChannel.onMessage]', `no agent configured for channel ${event.channel}`);
+        const res = await this.sendMessage({ role: 'assistant', content: '(no agent configured to handle this message)', group: event.channel, thread });
+        if (!res.ok) logger.warn('[SlackChannel.onMessage]', 'failed to post no-agent reply:', res.error, res.message);
+        return;
+      }
+
       const agentId = agent.id;
       const modelId = agent.model?.model;
       const chatId = `slack-${event.channel}-${thread}`;
@@ -357,8 +370,14 @@ export default class SlackChannel extends Channel {
       await ack();
 
       let output = '';
+      const sub = args[0] || '';
       if (!cmds.includes(name)) {
         const hint = SLASH_BLOCKED_COMMANDS.includes(name) ? `${name} cannot be run from slack` : `unknown command: ${name}`;
+        logger.info('[SlackChannel.onSlashCommand]', hint, '(available:', cmds.join(', '), ')');
+        output = `${hint}\navailable commands: ${cmds.join(', ')}`;
+      } else if (SLASH_BLOCKED_SUBCOMMANDS.includes(sub)) {
+        // interactive subcommands would block the daemon waiting on stdin
+        const hint = `${name} ${sub} cannot be run from slack (interactive command)`;
         logger.info('[SlackChannel.onSlashCommand]', hint, '(available:', cmds.join(', '), ')');
         output = `${hint}\navailable commands: ${cmds.join(', ')}`;
       } else {
@@ -417,13 +436,12 @@ export default class SlackChannel extends Channel {
     logger.warn('[SlackChannel.onDisconnected]', 'disconnected!', readError(error));
   }
 
-// dynamically load a command class (mirrors marvin.ts execCommand), execute it
-// capturing its logger output, then drop it. swaps the shared default output
-// for the duration of the command so nothing leaks to the global console
+// load a command class (shared loader with the CLI), execute it capturing its
+// logger output, then drop it. swaps the shared default output for the duration
+// of the command so nothing leaks to the global console
   protected async execCommand(name: string, args: string[]): Promise<string> {
-    const Module = await import(`../commands/${name}.ts`);
-    const Class = Module.default;
-    if (!Class || !(Class.prototype instanceof Command)) {
+    const Class = await loadCommand(name);
+    if (!Class) {
       throw new Error(`${name} does not export a Command class`);
     }
 
@@ -459,12 +477,12 @@ export default class SlackChannel extends Channel {
   }
 
   // find agent using event.channel or fallback to default "marvin"
-  protected findAgent(channel?: string): Agent {
+  protected findAgent(channel?: string): Agent | undefined {
     logger.debug('[SlackChannel.findAgent]', channel ? `channel=${channel}` : 'marvin');
 
     // diretly use marvin/orchestrator agent
     if (!channel) {
-      return this.engine.agents[this.engine.config.settings.name]!
+      return this.engine.agents[this.engine.config.settings.name];
     }
 
     // find ir first enabled agent that has slack configured
@@ -477,8 +495,8 @@ export default class SlackChannel extends Channel {
       }
     }
 
-    // marvin agent MUST exist
-    return this.engine.agents[this.engine.config.settings.name]!;
+    // fall back to the marvin agent (the caller handles a missing one)
+    return this.engine.agents[this.engine.config.settings.name];
   }
 
   // translate common Slack API errors into actionable hints

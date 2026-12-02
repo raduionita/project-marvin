@@ -187,13 +187,15 @@ bun run src/marvin.ts reload
 
 Tasks are stateless by default: every run starts from a clean chat. Set `"continuous": true` on a task (or answer yes to the `tasks add` prompt) to reuse `task-<agentId>-<taskId>` between runs. Continuous chats are exempt from the 1h idle sweep while the task is enabled; disabling or removing the task lets the chat expire. The `task-` chat-id prefix is reserved.
 
+`schedule` is in seconds (`3600` = hourly); the engine converts it to milliseconds, clamps values below 1s, and falls back to the 1h default for missing or invalid values.
+
 Long-term memory (the `remember` tool, `~/.marvin/agents/<agent>/memories.json`) is separate from task continuity. It is injected into a transient user context block on every turn, never into the persisted system prompt, so the prompt prefix stays cacheable. Scheduled task runs do not auto-memorize; an agent can call `remember` explicitly when a task produces a durable fact.
 
 Each task can also bound a run: `maxSteps` (1-100, default 20), `runTimeoutMs` (60s-1h, default 30min) and `minContentChars` (default 0). A task result is only delivered when the run completed, produced non-empty content, and reached `minContentChars` — partial (step/time-limited) or empty results are logged and never published.
 
 ### Channels
 
-Slack is the only implemented channel. Long messages are split into multiple posts (chunks after the first are threaded under it), and rate limits (`ratelimited` / HTTP 5xx) are retried with backoff. `telegram` and `whatsapp` are stubs: they log a warning and return `ok: false` instead of posting.
+Slack is the only implemented channel. Long messages are split into multiple posts (chunks after the first are threaded under it), and rate limits (`ratelimited` / HTTP 5xx) are retried with backoff. Slash commands (`/marvin <command>`) run non-interactive commands and reply with their output; daemon-mutating commands and interactive subcommands (`add`, `edit`, `chat`, `use`, `drop`, ...) are rejected with a hint, so the daemon can never block on stdin. `telegram` and `whatsapp` are stubs: they log a warning and return `ok: false` instead of posting.
 
 ### Operations
 

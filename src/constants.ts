@@ -38,6 +38,11 @@ export const SWEEP_TASK_MS = 60 * 60 * 1000;
 export const SWEEP_MIN_MS = 60 * 60 * 1000;
 export const SWEEP_MAX_MS = 6 * 60 * 60 * 1000;
 
+// task schedules are configured in seconds (marvin.json + `tasks add`);
+// clamp to at least 1s so a bad value can never hot-loop the timer
+export const TASK_SCHEDULE_DEFAULT_SECONDS = 60 * 60;
+export const TASK_SCHEDULE_MIN_SECONDS = 1;
+
 // per-task run limits: clamped in loadTasks so a bad config can't hang or
 // burn the whole context window in one run
 export const TASK_MAX_STEPS_MIN = 1;

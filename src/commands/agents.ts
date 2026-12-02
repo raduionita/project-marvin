@@ -130,7 +130,7 @@ export default class AgentsCommand extends Command {
       this.engine.config.agents[agentId] = { enabled: true, model: modelId, channels, tools };
 
       // persist to marvin.json
-      this.saveConfig();
+      this.engine.saveConfig();
 
       logger.info(`agent "${agentId}" configured`);
     } catch (error) {
@@ -194,7 +194,7 @@ export default class AgentsCommand extends Command {
       this.engine.config.agents[agentId] = { ...current, model: modelId, channels, tools };
 
       // persist to marvin.json
-      this.saveConfig();
+      this.engine.saveConfig();
 
       logger.info(`agent "${agentId}" updated`);
     } catch (error) {
@@ -279,11 +279,5 @@ export default class AgentsCommand extends Command {
     if (!tools.length) return null;
     await this.engine.dropMcps();
     return tools;
-  }
-
-  saveConfig() {
-    const cpath = join(this.engine.work, 'marvin.json');
-    writeFileSync(cpath, JSON.stringify(this.engine.config, null, 2));
-    logger.info(`config updated: ${cpath}`);
   }
 }

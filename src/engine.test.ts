@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import Engine from './engine.js';
@@ -714,6 +714,94 @@ test('execTask publishes a result that passes the guard', async () => {
   rmSync(engine.work, { recursive: true, force: true });
 });
 
+test('execTask skips missing, disabled, inputless, and agentless tasks and reschedules', async () => {
+  const engine = buildEngine();
+  engine.state = 'exec';
+  const agent = new Agent(engine, { id: 'marvin', enabled: true, identity: '', channels: {}, model: {} as never });
+  engine.agents['marvin'] = agent;
+
+  const calls: string[] = [];
+  agent.sendChat = async (_chatId, message) => { calls.push(message); return { content: 'ok', steps: 1, usage: 0 }; };
+
+  engine.tasks['off'] = { id: 'off', enabled: false, type: 'task', agent, schedule: 60_000, timeout: null, input: 'x' };
+  engine.tasks['blank'] = { id: 'blank', enabled: true, type: 'task', agent, schedule: 60_000, timeout: null, input: '' };
+  engine.tasks['orphan'] = { id: 'orphan', enabled: true, type: 'task', schedule: 60_000, timeout: null, input: 'x' };
+  const offAgent = new Agent(engine, { id: 'off-agent', enabled: false, identity: '', channels: {}, model: {} as never });
+  engine.tasks['agent-off'] = { id: 'agent-off', enabled: true, type: 'task', agent: offAgent, schedule: 60_000, timeout: null, input: 'x' };
+
+  // no task at all, and a task skipped because the engine is not running
+  await engine.execTask('missing');
+  const state = engine.state;
+  engine.state = 'load';
+  await engine.execTask('off');
+  engine.state = state;
+
+  for (const id of ['off', 'blank', 'orphan', 'agent-off']) await engine.execTask(id);
+
+  expect(calls).toEqual([]);
+  for (const id of ['off', 'blank', 'orphan', 'agent-off']) {
+    expect(engine.tasks[id]!.running).toBe(false);
+    expect(engine.tasks[id]!.timeout).toBeTruthy();
+    clearTimeout(engine.tasks[id]!.timeout!);
+  }
+
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('execTask publishes to every channel and keeps going after failures', async () => {
+  const engine = buildEngine();
+  engine.state = 'exec';
+  const agent = new Agent(engine, {
+    id: 'marvin', enabled: true, identity: '', model: {} as never,
+    channels: { good: 'C1', throwing: 'C2', refused: 'C3', gone: 'C4' },
+  });
+  engine.agents['marvin'] = agent;
+  agent.sendChat = async () => ({ content: ' article ', steps: 1, usage: 0 });
+
+  const posts: string[] = [];
+  engine.channels['good'] = {
+    sendMessage: async (message: { content: string }) => { posts.push(message.content); return { ts: '1', ok: true, error: '' }; },
+  } as never;
+  engine.channels['throwing'] = {
+    sendMessage: async () => { throw new Error('channel exploded'); },
+  } as never;
+  engine.channels['refused'] = {
+    sendMessage: async () => ({ ts: '', ok: false, error: 'not_authorized' }),
+  } as never;
+  // 'gone' is configured on the agent but no such channel exists
+
+  engine.tasks['fanout'] = {
+    id: 'fanout', enabled: true, type: 'task', agent, schedule: 60_000, timeout: null, input: 'x',
+  };
+
+  await engine.execTask('fanout');
+
+  expect(posts).toEqual(['article']);
+  expect(engine.tasks['fanout']!.running).toBe(false);
+  expect(engine.tasks['fanout']!.timeout).toBeTruthy();
+
+  clearTimeout(engine.tasks['fanout']!.timeout!);
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('execTask does not publish or throw when sendChat returns an error', async () => {
+  const { engine, agent, posts } = postEngine();
+  agent.sendChat = async () => ({ content: '', steps: 0, usage: 0, error: 'model failed' });
+
+  engine.tasks['err'] = {
+    id: 'err', enabled: true, type: 'task', agent, schedule: 60_000, timeout: null, input: 'x',
+  };
+
+  await engine.execTask('err');
+
+  expect(posts).toEqual([]);
+  expect(engine.tasks['err']!.running).toBe(false);
+  expect(engine.tasks['err']!.timeout).toBeTruthy();
+
+  clearTimeout(engine.tasks['err']!.timeout!);
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
 test('execTask passes per-task maxSteps and runTimeoutMs to the agent', async () => {
   const { engine, agent } = postEngine();
   const calls: Array<{ maxSteps?: number; runTimeoutMs?: number }> = [];
@@ -767,6 +855,84 @@ test('loadTasks clamps per-task limits and defaults the timeout', async () => {
   expect(engine.tasks['plain']!.maxSteps).toBeUndefined();
   expect(engine.tasks['plain']!.runTimeoutMs).toBe(constants.TASK_RUN_TIMEOUT_MS);
   expect(engine.tasks['plain']!.minContentChars).toBe(0);
+
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('loadTasks resolves literal, markdown-file, and TASK.md inputs', async () => {
+  const engine = buildEngine();
+  engine.agents['marvin'] = new Agent(engine, {
+    id: 'marvin', enabled: true, identity: '', channels: {}, model: {} as never,
+  });
+
+  // a task prompt stored in tasks/<id>/TASK.md
+  mkdirSync(join(engine.work, 'tasks', 'dir'), { recursive: true });
+  writeFileSync(join(engine.work, 'tasks', 'dir', 'TASK.md'), 'from task dir\n');
+  // an explicit .md prompt file
+  const promptPath = join(engine.work, 'prompt.md');
+  writeFileSync(promptPath, 'from prompt file\n');
+
+  engine.config.tasks = {
+    literal: { enabled: true, agent: 'marvin', schedule: 60, input: 'just a prompt' },
+    file: { enabled: true, agent: 'marvin', schedule: 60, input: promptPath },
+    dir: { enabled: true, agent: 'marvin', schedule: 60 },
+    none: { enabled: true, agent: 'marvin', schedule: 60 },
+    ghost: { enabled: true, agent: 'nope', schedule: 60, input: 'x' },
+  };
+
+  await engine.loadTasks();
+
+  expect(engine.tasks['literal']!.input).toBe('just a prompt');
+  expect(engine.tasks['literal']!.enabled).toBe(true);
+  expect(engine.tasks['file']!.input).toBe('from prompt file');
+  expect(engine.tasks['dir']!.input).toBe('from task dir');
+  // no input anywhere -> disabled
+  expect(engine.tasks['none']!.input).toBeUndefined();
+  expect(engine.tasks['none']!.enabled).toBe(false);
+  // unknown agent -> task never created
+  expect(engine.tasks['ghost']).toBeUndefined();
+
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('loadTasks treats config schedules as seconds and clamps invalid values', async () => {
+  const engine = buildEngine();
+  engine.agents['marvin'] = new Agent(engine, {
+    id: 'marvin', enabled: true, identity: '', channels: {}, model: {} as never,
+  });
+  engine.config.tasks = {
+    hourly: { enabled: true, agent: 'marvin', schedule: 3600, input: 'x' },
+    minute: { enabled: true, agent: 'marvin', schedule: 60, input: 'x' },
+    fractional: { enabled: true, agent: 'marvin', schedule: 90.9, input: 'x' },
+    zero: { enabled: true, agent: 'marvin', schedule: 0, input: 'x' },
+    negative: { enabled: true, agent: 'marvin', schedule: -5, input: 'x' },
+    broken: { enabled: true, agent: 'marvin', schedule: Number.NaN, input: 'x' },
+  };
+
+  await engine.loadTasks();
+
+  // seconds in config -> milliseconds on the task
+  expect(engine.tasks['hourly']!.schedule).toBe(3_600_000);
+  expect(engine.tasks['minute']!.schedule).toBe(60_000);
+  expect(engine.tasks['fractional']!.schedule).toBe(90_000);
+
+  // invalid values fall back to the default (never a 0ms hot loop)
+  for (const id of ['zero', 'negative', 'broken']) {
+    expect(engine.tasks[id]!.schedule).toBe(constants.TASK_SCHEDULE_DEFAULT_SECONDS * 1000);
+  }
+
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('saveConfig persists the in-memory config to marvin.json', () => {
+  const engine = buildEngine();
+  engine.config.settings.name = 'saved-agent';
+
+  engine.saveConfig();
+
+  const file = join(engine.work, 'marvin.json');
+  expect(existsSync(file)).toBe(true);
+  expect(JSON.parse(readFileSync(file, 'utf8')).settings.name).toBe('saved-agent');
 
   rmSync(engine.work, { recursive: true, force: true });
 });

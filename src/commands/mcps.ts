@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 
 import { Command } from "../types";
@@ -139,7 +139,7 @@ export default class McpsCommand extends Command {
     }
 
     // save config
-    this.saveConfig();
+    this.engine.saveConfig();
 
     logger.info('mcp added');
   }
@@ -201,7 +201,7 @@ export default class McpsCommand extends Command {
     }
 
     // save config
-    this.saveConfig();
+    this.engine.saveConfig();
 
     logger.info('mcp updated');
   }
@@ -283,7 +283,7 @@ export default class McpsCommand extends Command {
     }
 
     // save config
-    this.saveConfig();
+    this.engine.saveConfig();
 
     logger.info('mcp dropped');
   }
@@ -319,9 +319,4 @@ export default class McpsCommand extends Command {
     });
   }
 
-  saveConfig() {
-    const cpath = join(this.engine.work, 'marvin.json');
-    writeFileSync(cpath, JSON.stringify(this.engine.config, null, 2));
-    logger.info(`config updated: ${cpath}`);
-  }
 }

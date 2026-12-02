@@ -1,5 +1,5 @@
 import { join } from "path";
-import { existsSync, readFileSync, readdirSync, statSync, unlinkSync } from "fs";
+import { existsSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "fs";
 
 import logger from './logger.js';
 import { listSystems, loadSystem } from "./systems";
@@ -531,8 +531,18 @@ export default class Engine {
         continue;
       }
 
-      let schedule = 1000 < task.schedule ? task.schedule : task.schedule * 1000;
+      // config schedules are seconds (`tasks add`, marvin.json, docs); clamp
+      // to 1s minimum so 0/negative values can never spin the timer
+      const rawSchedule = Number(task.schedule);
+      const scheduleSeconds = Number.isFinite(rawSchedule) && rawSchedule > 0
+        ? Math.max(constants.TASK_SCHEDULE_MIN_SECONDS, Math.floor(rawSchedule))
+        : constants.TASK_SCHEDULE_DEFAULT_SECONDS;
+      const schedule = scheduleSeconds * 1000;
       let enabled = task.enabled;
+
+      if (!Number.isFinite(rawSchedule) || rawSchedule <= 0) {
+        logger.warn('[Engine.loadTasks]', `task "${taskId}" has an invalid schedule, using ${scheduleSeconds}s`);
+      }
 
       // task input: string prompt, file path, or TASK.md in the workspace
       let input = task.input;
@@ -602,6 +612,14 @@ export default class Engine {
       }
     }
     this.tasks = {};
+  }
+
+  // persist the in-memory config to the workspace (single write path for
+  // commands: tasks/agents/models/mcps/channels)
+  saveConfig(): void {
+    const cpath = join(this.work, 'marvin.json');
+    writeFileSync(cpath, JSON.stringify(this.config, null, 2));
+    logger.info(`config updated: ${cpath}`);
   }
 
   async dropModels() {

@@ -72,7 +72,7 @@ export class Agent {
   }
 
   // transient context: date/time and memory notes, injected per turn, never persisted
-  private buildContext(): string {
+  private makeContext(): string {
     const lines = [
       '## Context',
       `- Date/Time: ${new Date().toUTCString()}`,
@@ -89,22 +89,19 @@ export class Agent {
     return `[Auto-loaded context, not a user request]\n\n${lines.join('\n')}`;
   }
 
-  // per-step budget so the model can wrap up before the step/time cap truncates the answer;
-  // kept as a trailing message so the preceding prompt prefix stays cacheable
-  private budgetLine(step: number, maxSteps: number, deadline: number): string {
+  // assemble the per-call list: context before the last user message, budget trailing (send-only, never persisted)
+  private makeMessages(messages: Message[], context: string, step: number, maxSteps: number, deadline: number): Message[] {
     const left = deadline > 0 ? `, ~${Math.max(0, Math.ceil((deadline - Date.now()) / 60000))}m left` : '';
-    return `[Auto-loaded context, not a user request]\n\n- Budget: step ${step} of ${maxSteps}${left}`;
-  }
+    const budget: Message = { role: 'user', content: `[Auto-loaded context, not a user request]\n\n- Budget: step ${step} of ${maxSteps}${left}` };
 
-  // insert the context block before the last user message so earlier turns stay cacheable
-  private injectContext(messages: Message[], context: string): Message[] {
     const index = messages.findLastIndex((m) => m.role === 'user');
-    if (index === -1) return messages;
+    if (index === -1) return [...messages, budget];
 
     return [
       ...messages.slice(0, index),
       { role: 'user', content: context },
       ...messages.slice(index),
+      budget,
     ];
   }
 
@@ -166,9 +163,7 @@ export class Agent {
       }
     }
 
-    // stage 2b: trim the active turn's oldest assistant batches, never the last one.
-    // gated on HIGH and trimmed down to LOW so a saturated loop doesn't shrink on
-    // every step (which would invalidate the prompt cache each time)
+    // stage 2b: trim oldest assistant batches (never the last), HIGH-gated and down to LOW so a saturated loop doesn't shrink every step
     if (total > constants.MAX_CHAT_MESSAGES_HIGH) {
       while (total > constants.MAX_CHAT_MESSAGES) {
         const firstAssistant = active.findIndex((m) => m.role === 'assistant');
@@ -260,7 +255,7 @@ export class Agent {
       chat.messages.push({ role: 'user', content: message.trim() });
 
       // snapshot the stable part once (date, memory); the step budget is added per call
-      const context = this.buildContext();
+      const context = this.makeContext();
 
       // AI loop: call model, execute tool calls, repeat until done
       let reply: Reply | undefined;
@@ -284,12 +279,8 @@ export class Agent {
         // keep the chat history bounded (system message + last N messages)
         this.packChat(chat);
 
-        // core AI call: inject the context before the last user message; the transcript stays clean.
-        // the step budget trails everything, so only it changes from one step to the next.
-        const messages: Message[] = [
-          ...this.injectContext(chat.messages, context),
-          { role: 'user', content: this.budgetLine(steps, maxSteps, deadline) },
-        ];
+        // core AI call: context before the last user message, budget trailing; the transcript stays clean
+        const messages: Message[] = this.makeMessages(chat.messages, context, steps, maxSteps, deadline);
         reply = await this.model.sendChat({ ...chat, messages });
         // count usage
         usage += reply.usage.completion + reply.usage.prompt;
@@ -362,8 +353,7 @@ export class Agent {
         return false;
       }
 
-      // fork the chat: full history and the same tool list (so the prompt prefix stays
-      // cacheable); tool_choice below still forces the single tool
+      // fork the chat: full history and the same tool list (cacheable prefix); tool_choice still forces the single tool
       const fork: Chat = {
         ...chat,
         messages: [

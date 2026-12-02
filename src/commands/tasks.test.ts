@@ -5,7 +5,7 @@ import { join } from 'path';
 import { Config } from '../types.js';
 import Engine from '../engine.js';
 import { Logger } from '../logger.js';
-import { buildPromptMocks } from '../helpers/tests.js';
+import { buildPromptMocks, captureLogger } from '../helpers/tests.js';
 
 // scripted answers consumed by the mocked @inquirer/prompts prompts
 let answers: string[] = [];
@@ -169,6 +169,45 @@ test('tasks add persists non-default run limits only', async () => {
     runTimeoutMs: 120_000,
     minContentChars: 500,
   });
+});
+
+test('tasks add rejects a schedule below the minimum', async () => {
+  const engine = new Engine();
+  engine.work = mkdtempSync(join(tmpdir(), 'marvin-test-'));
+  engine.config = mockConfig({
+    'my-agent': { enabled: true, model: 'openai/gpt-4o-mini', channels: {} },
+  });
+
+  const { lines, restore } = captureLogger();
+  try {
+    const cmd = new TasksCommand(engine, []);
+    answers = ['', 'bad-task', '0'];
+    taskPromptSnippet = 'never scheduled';
+    await cmd.execAdd();
+
+    expect(engine.config.tasks!['bad-task']).toBeUndefined();
+    expect(existsSync(join(engine.work, 'tasks', 'bad-task'))).toBe(false);
+    expect(lines.join('\n')).toContain('invalid schedule');
+  } finally {
+    restore();
+  }
+});
+
+test('tasks list prints the schedule in seconds', async () => {
+  const engine = new Engine();
+  engine.work = mkdtempSync(join(tmpdir(), 'marvin-test-'));
+  engine.config = mockConfig(
+    { 'my-agent': { enabled: true, model: 'openai/gpt-4o-mini', channels: {} } },
+    { hourly: { enabled: true, agent: 'my-agent', schedule: 3600 } },
+  );
+
+  const { lines, restore } = captureLogger();
+  try {
+    await new TasksCommand(engine, ['list']).exec();
+    expect(lines.join('\n')).toContain('- hourly (agent: my-agent, enabled: true, schedule: 3600s)');
+  } finally {
+    restore();
+  }
 });
 
 test('tasks add omits default run limits', async () => {

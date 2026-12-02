@@ -117,7 +117,7 @@ class MockSlackChannel extends SlackChannel {
   }
 
   // expose protected members for tests
-  findAgent(channel?: string): Agent {
+  findAgent(channel?: string): Agent | undefined {
     return super.findAgent(channel);
   }
 
@@ -711,7 +711,7 @@ test('E2E: empty AI content posts the (no response) placeholder', async () => {
   expect(channel.mockWeb.postMessageCalls.at(-2)!.blocks![1]!.text).toBe('(no response)');
 });
 
-test('E2E: missing agent does not crash', async () => {
+test('E2E: missing agent does not crash and posts a hint', async () => {
   const engine = new Engine();
   engine.state = 'exec';
   engine.config = mockConfig({
@@ -727,8 +727,34 @@ test('E2E: missing agent does not crash', async () => {
 
   await channel.mockSok.emit('app_mention', mentionEvent());
 
-  // the error is logged, nothing is posted
-  expect(channel.mockWeb.postMessageCalls.length).toBe(0);
+  // the user gets an actionable reply instead of silence
+  expect(channel.mockWeb.postMessageCalls.length).toBe(1);
+  expect(channel.mockWeb.postMessageCalls[0]!.blocks![1]!.text).toBe('(no agent configured to handle this message)');
+});
+
+test('E2E: a scheduled task publishes its result through Slack', async () => {
+  const { engine, channel } = buildEngine({ replies: [reply('weekly digest')] });
+  await channel.load();
+  engine.channels['slack'] = channel;
+  channel.mockWeb.setPostMessageResult({
+    ok: true, ts: '1700000000.008', channel: 'C123',
+    message: { text: 'weekly digest', ts: '1700000000.008' },
+  } as ChatPostMessageResponse);
+
+  // internal flow: the engine runs the task on the agent bound to Slack
+  engine.tasks['digest'] = {
+    id: 'digest', enabled: true, type: 'task', agent: engine.agents['marvin'],
+    schedule: 3600, timeout: null, input: 'write the weekly digest',
+  };
+
+  await engine.execTask('digest');
+
+  // channel flow: the result reached Slack as a normal post
+  const texts = channel.mockWeb.postMessageCalls.map((call) => call.blocks?.[1]?.text);
+  expect(texts).toContain('weekly digest');
+  expect(channel.mockWeb.postMessageCalls[0]!.channel).toBe('C123');
+
+  clearTimeout(engine.tasks['digest']!.timeout!);
 });
 
 test('E2E: LLM output is posted to Slack unchanged', async () => {
@@ -850,6 +876,64 @@ test('onSlashCommand does not expose blocked commands', async () => {
 
   const second = channel.mockWeb.postMessageCalls[1]!;
   expect(second.blocks![1]!.text).toContain('disable cannot be run from slack');
+});
+
+test('onSlashCommand rejects interactive subcommands that would hang the daemon', async () => {
+  const { channel } = buildEngine();
+  await channel.load();
+  channel.mockWeb.setPostMessageResult({
+    ok: true, ts: '1700000000.024', channel: 'C123',
+    message: { text: 'error', ts: '1700000000.024' },
+  } as ChatPostMessageResponse);
+
+  await channel.mockSok.emit('slash_commands', {
+    event: { channel_id: 'C123' },
+    body: { command: '/marvin', text: 'tasks add', channel_id: 'C123' },
+    ack: async () => {},
+  });
+
+  const posted = channel.mockWeb.postMessageCalls[0]!;
+  expect(posted.blocks![1]!.text).toContain('tasks add cannot be run from slack (interactive command)');
+  expect(posted.blocks![1]!.text).toContain('available commands');
+
+  await channel.mockSok.emit('slash_commands', {
+    event: { channel_id: 'C123' },
+    body: { command: '/marvin', text: 'agents chat', channel_id: 'C123' },
+    ack: async () => {},
+  });
+
+  const second = channel.mockWeb.postMessageCalls[1]!;
+  expect(second.blocks![1]!.text).toContain('agents chat cannot be run from slack (interactive command)');
+
+  // other interactive/config-management subcommands are rejected too
+  for (const [i, text] of ['skills use', 'mcps drop', 'channels bind'].entries()) {
+    await channel.mockSok.emit('slash_commands', {
+      event: { channel_id: 'C123' },
+      body: { command: '/marvin', text, channel_id: 'C123' },
+      ack: async () => {},
+    });
+
+    const posted = channel.mockWeb.postMessageCalls[2 + i]!;
+    expect(posted.blocks![1]!.text).toContain(`${text} cannot be run from slack (interactive command)`);
+  }
+});
+
+test('onSlashCommand blocks uninstall', async () => {
+  const { channel } = buildEngine();
+  await channel.load();
+  channel.mockWeb.setPostMessageResult({
+    ok: true, ts: '1700000000.025', channel: 'C123',
+    message: { text: 'error', ts: '1700000000.025' },
+  } as ChatPostMessageResponse);
+
+  await channel.mockSok.emit('slash_commands', {
+    event: { channel_id: 'C123' },
+    body: { command: '/marvin', text: 'uninstall', channel_id: 'C123' },
+    ack: async () => {},
+  });
+
+  const posted = channel.mockWeb.postMessageCalls[0]!;
+  expect(posted.blocks![1]!.text).toContain('uninstall cannot be run from slack');
 });
 
 test('onError logs error to its logger', async () => {

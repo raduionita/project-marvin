@@ -7,7 +7,7 @@ import { configDotenv } from 'dotenv';
 import {  Command, Config } from './types.js';
 import * as constants from './constants.js';
 import { mergeConfig, tryJsonParse } from './helpers/index.js';
-import { listCommands } from './commands';
+import { listCommands, loadCommand } from './commands';
 import logger, { setLoggerMode } from './logger.js';
 import Engine from './engine.js';
 
@@ -162,10 +162,9 @@ await (new class Marvin {
     }
 
     try {
-      const Module = await import(`./commands/${cmd}.ts`);
-      const Class = Module.default;
-      // must be a Command class
-      if (!Class || !(Class.prototype instanceof Command)) {
+      // load and verify the command module (shared with the Slack handler)
+      const Class = await loadCommand(cmd);
+      if (!Class) {
         logger.warn('[Marvin.execCommand]', `${cmd} does not export a Command class, exiting`);
         return;
       }

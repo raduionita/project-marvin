@@ -2,8 +2,6 @@ import { checkbox, confirm, input, password, select } from '../terminal.js';
 import { listModels } from "../models";
 import { detectBaseUrl, detectProvider } from '../helpers/index.js';
 import { Command, Config, Provider } from "../types";
-import { writeFileSync } from 'fs';
-import { join } from 'path';
 import logger from '../logger.js';
 
 const PROVIDERS: Provider[] = ['openai', 'anthropic', 'google'];
@@ -105,7 +103,7 @@ export default class ModelsCommand extends Command {
     }
 
     // save config
-    this.saveConfig();
+    this.engine.saveConfig();
     
     logger.info(`model "${modelId}" configured, config updated`);
   }
@@ -161,13 +159,8 @@ export default class ModelsCommand extends Command {
     }
 
     // save the config
-    this.saveConfig();
+    this.engine.saveConfig();
 
     logger.info(`model "${nextId}" updated, config updated`);
-  }
-
-  saveConfig() {
-    const cpath = join(this.engine.work, 'marvin.json');
-    writeFileSync(cpath, JSON.stringify(this.engine.config, null, 2));
   }
 }
