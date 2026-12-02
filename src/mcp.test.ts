@@ -6,7 +6,7 @@ import { join } from 'path';
 import Engine from './engine.js';
 import { Logger } from './logger.js';
 import { Mcp, McpTool, makeMcpToolName } from './mcp.js';
-import { splitMcpToolName } from './helpers/index.js';
+import { splitToolName } from './helpers/index.js';
 import { sanitizeToolName } from './helpers/index.js';
 
 // path of the mock stdio mcp server (run with the current bun binary)
@@ -35,12 +35,12 @@ test('sanitizeToolName maps invalid characters to underscores', () => {
 
 test('mcpToolName and splitMcpToolName round-trip', () => {
   expect(makeMcpToolName('gloobeam', 'create_post')).toBe('gloobeam__create_post');
-  expect(splitMcpToolName('gloobeam__create_post')).toEqual({ id: 'gloobeam', name: 'create_post' });
+  expect(splitToolName('gloobeam__create_post')).toEqual({ id: 'gloobeam', name: 'create_post' });
   // double underscore keeps single underscores intact on both sides
-  expect(splitMcpToolName('my_mcp__weird_name')).toEqual({ id: 'my_mcp', name: 'weird_name' });
+  expect(splitToolName('my_mcp__weird_name')).toEqual({ id: 'my_mcp', name: 'weird_name' });
   // non-mcp names split to null
-  expect(splitMcpToolName('web_search')).toBeNull();
-  expect(splitMcpToolName('trailing__')).toBeNull();
+  expect(splitToolName('web_search')).toBeNull();
+  expect(splitToolName('trailing__')).toBeNull();
 });
 
 test('load connects to a stdio server and lists its tools', async () => {
@@ -185,4 +185,41 @@ test('McpTool.call forwards to the server', async () => {
   expect(result.results[0]!.text).toBe('echo: hi marvin');
 
   await client.drop();
+});
+
+test('Mcp reconnects after its child process is killed', async () => {
+  const engine = buildEngine();
+
+  const client = new Mcp(engine, 'mock', {
+    enabled: true,
+    command: process.execPath,
+    args: [MOCK_SERVER],
+  });
+
+  try {
+    await client.load();
+    expect(client.isLoaded).toBe(true);
+
+    const pid = client.transport?.pid;
+    expect(pid).toBeGreaterThan(0);
+
+    // kill the server out from under the client
+    process.kill(pid!, 'SIGKILL');
+
+    // wait for the transport to notice and clear the client
+    const start = Date.now();
+    while (client.client !== null && Date.now() - start < 3000) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+
+    expect(client.client).toBeNull();
+    expect(await client.ping()).toBe(false);
+
+    // the next call reconnects lazily and goes through
+    const result = await client.call('echo', { text: 'back' });
+    expect(result.results[0]!.text).toBe('echo: back');
+    expect(client.isLoaded).toBe(true);
+  } finally {
+    await client.drop();
+  }
 });

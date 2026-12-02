@@ -1,7 +1,8 @@
 
 import type Engine from '../engine.js';
 import { Command } from '../types.js';
-import { setLoggerMode } from '../logger.js';
+import { setLoggerMode, addDefaultOutput, createFileSink } from '../logger.js';
+import { join } from 'path';
 import logger from '../logger.js';
 
 // `marvin serve [help]`
@@ -15,6 +16,14 @@ export default class ServeCommand extends Command {
     // daemon output: prefix every line with [LEVEL] and keep [ClassName.method]
     // tags, so marvin.log reads e.g. `[INFO] [SlackChannel.onConnected] connected!`
     setLoggerMode({ prefix: true, stripTags: false });
+
+    // tee console output into ~/.marvin/logs/marvin.log (rotated in place,
+    // so the file never grows without bound). settings.logFile === false keeps
+    // console/journal output only.
+    if (this.engine.config.settings.logFile !== false) {
+      addDefaultOutput(createFileSink({ path: join(this.engine.work, 'logs', 'marvin.log') }));
+    }
+
     logger.debug('[ServeCommand.exec]');
     await this.engine.exec();
   }

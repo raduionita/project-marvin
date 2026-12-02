@@ -7,13 +7,12 @@ Type=simple
 WorkingDirectory=%h/.marvin
 EnvironmentFile=%h/.marvin/.env
 ExecStart=%h/.local/bin/marvin serve
-Restart=on-failure
+Restart=always
 RestartSec=10
-StandardOutput=append:%h/.marvin/logs/marvin.log
-StandardError=append:%h/.marvin/logs/marvin.log
-# rotate the log daily, keep the last 7 files
-LogRotate=date
-LogRotateN=7
+# the daemon writes its own rotating log (~/.marvin/logs/marvin.log); journal
+# only carries stdout/stderr that escapes the app logger
+StandardOutput=journal
+StandardError=journal
 SyslogIdentifier=marvin
 
 [Install]

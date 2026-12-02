@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import Engine from '../engine.js';
@@ -50,5 +50,17 @@ test('logs errors when no log file exists', async () => {
   await cmd.exec();
 
   expect(lines.some(l => l.includes('no log file found'))).toBe(true);
+  restore();
+});
+
+test('logs clear truncates the log file', async () => {
+  const { engine, path } = buildLogFile(['a', 'b']);
+
+  const { lines, restore } = captureLogger();
+  const cmd = new LogsCommand(engine, ['clear']);
+  await cmd.exec();
+
+  expect(readFileSync(path, 'utf-8')).toBe('');
+  expect(lines.some(l => l.toLowerCase().includes('cleared'))).toBe(true);
   restore();
 });

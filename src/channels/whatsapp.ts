@@ -19,9 +19,14 @@ export default class WhatsAppChannel extends Channel {
 
   async sendMessage(message: Message) : Promise<any> {
     logger.debug('[WhatsAppChannel.sendMessage]', JSON.stringify(message));
+    // stub: never posts. returning a failure keeps the task loop from throwing
+    // on `reply.ok` and makes the skipped delivery visible in the logs.
+    logger.warn('[WhatsAppChannel.sendMessage]', 'whatsapp is not implemented, dropping message');
+    return { ts: '', ok: false, error: 'whatsapp channel not implemented' };
   }
 
   async info(): Promise<{ groups: { [key: string]: string } }> {
-    throw new Error('Method not implemented.');
+    logger.warn('[WhatsAppChannel.info]', 'whatsapp is not implemented');
+    return { groups: {} };
   }
 }

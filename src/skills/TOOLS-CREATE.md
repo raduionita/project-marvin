@@ -74,7 +74,7 @@ literally in the import; the `marvin tools add` command replaces it for you.
 - `src/tools/read_file.ts` / `edit_file.ts` — workspace file access
 - `src/tools/list_files.ts` / `grep.ts` — workspace discovery and search
 - `src/tools/remember.ts` — persistent memory (save-only; notes auto-inject into the system prompt)
-- `src/tools/marvin_config.ts` — reads/writes the config
+- `src/tools/config_read.ts` / `config_write.ts` — read or update the config
 - `src/tools/web_search.ts` — longer tool with error handling
 
 ## Output

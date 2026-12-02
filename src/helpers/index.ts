@@ -59,18 +59,64 @@ export function truncate(text: string, max: number): string {
   return text.slice(0, max) + `...`;
 }
 
-// insert a transient context block right before the last user message, so the
-// system prompt + earlier turns stay stable (cacheable) and the block is never
-// persisted in the chat transcript
-export function injectContext(messages: Message[], context: string): Message[] {
-  const index = messages.findLastIndex((m) => m.role === 'user');
-  if (index === -1) return messages;
+// read a value from a plain object by dotted path ("agents.marvin.enabled")
+export function getByPath(obj: Record<string, any>, path: string): any {
+  return path.split('.').reduce((acc, part) => (acc && typeof acc === 'object' ? acc[part] : undefined), obj);
+}
 
-  return [
-    ...messages.slice(0, index),
-    { role: 'user', content: context },
-    ...messages.slice(index),
-  ];
+// write a value into a plain object by dotted path, creating intermediate
+// objects. rejects empty / malformed paths (returns false).
+export function setByPath(obj: Record<string, any>, path: string, value: unknown): boolean {
+  const parts = path.split('.');
+  if (!path || parts.some((part) => !part)) return false;
+
+  let acc = obj;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const part = parts[i]!;
+    if (typeof acc[part] !== 'object' || acc[part] === null) acc[part] = {};
+    acc = acc[part];
+  }
+
+  acc[parts[parts.length - 1]!] = value;
+  return true;
+}
+
+// parse a tool argument: JSON when possible, otherwise keep the raw string
+// (so "true" -> true, "3" -> 3, but "hello" stays "hello")
+export function parseValue(raw: any): any {
+  if (typeof raw !== 'string') return raw;
+  if (raw === '') return '';
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return raw;
+  }
+}
+
+// keys that must never be echoed back to a model or written by a prompt
+export function isSecretKey(key: string): boolean {
+  return /api[_-]?key|token|secret|password/i.test(key);
+}
+
+// deep-clone a value and mask secret-looking keys, so config reads never leak
+// credentials into the chat history. returns a new object, never mutates input.
+export function redactSecrets<T>(value: T): T {
+  if (value === undefined) return value;
+  const clone = JSON.parse(JSON.stringify(value)) as any;
+
+  const walk = (node: any) => {
+    if (!node || typeof node !== 'object') return;
+    for (const key of Object.keys(node)) {
+      if (isSecretKey(key)) {
+        node[key] = '***redacted***';
+      } else {
+        walk(node[key]);
+      }
+    }
+  };
+
+  walk(clone);
+  return clone as T;
 }
 
 // llm function names must match ^[a-zA-Z0-9_-]+$: map anything else to _
@@ -169,7 +215,7 @@ function formatInline(text: string): string {
 
 // split a tool name back into { mcpId, toolName }, or null when the name is
 // not an mcp tool
-export function splitMcpToolName(name: string): { id: string, name: string } | null {
+export function splitToolName(name: string): { id: string, name: string } | null {
   const idx = name.lastIndexOf('__');
   if (idx <= 0 || idx === name.length - 2) return null;
   return { id: name.slice(0, idx), name: name.slice(idx + 2) };

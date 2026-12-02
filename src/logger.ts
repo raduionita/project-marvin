@@ -1,4 +1,8 @@
+import { appendFileSync, existsSync, mkdirSync, renameSync, rmSync, statSync } from 'fs';
+import { dirname } from 'path';
+
 import { LogLevel } from './types.js';
+import * as constants from './constants.js';
 
 export const LOG_LEVELS: Record<LogLevel, number> = {
   debug: 0,
@@ -76,6 +80,74 @@ let defaultOutput: LogOutput = (level, args) => {
   }
   console[level](...args);
 };
+
+// wrap the current default sink, keeping its output and adding `extra` (used
+// by `marvin serve` to tee console output into the rotating log file).
+// returns a no-arg `restore` thunk like setDefaultOutput.
+export function addDefaultOutput(extra: LogOutput): () => void {
+  const prev = defaultOutput;
+  defaultOutput = (level, args) => {
+    prev(level, args);
+    extra(level, args);
+  };
+  return () => { defaultOutput = prev; };
+}
+
+// one plain line per emitted log entry: `[ISO date] message` (no colors, no
+// ANSI codes, so the file stays greppable)
+function formatFileLine(args: unknown[]): string {
+  const text = args.map((arg) => {
+    if (typeof arg === 'string') return arg;
+    try {
+      return JSON.stringify(arg);
+    } catch {
+      return String(arg);
+    }
+  }).join(' ');
+
+  return `[${new Date().toISOString()}] ${text}`;
+}
+
+// rotate marvin.log -> .1, shifting older archives up to `maxFiles`
+function rotateLog(path: string, maxFiles: number): void {
+  rmSync(`${path}.${maxFiles}`, { force: true });
+
+  for (let i = maxFiles - 1; i >= 1; i--) {
+    const from = `${path}.${i}`;
+    if (existsSync(from)) renameSync(from, `${path}.${i + 1}`);
+  }
+
+  renameSync(path, `${path}.1`);
+}
+
+export type FileSinkOptions = {
+  path: string;
+  // rotate once the file passes this size (default 5MB)
+  maxBytes?: number;
+  // number of archives to keep (default 7)
+  maxFiles?: number;
+};
+
+// append-only file sink with size-based rotation. errors are swallowed: a full
+// or read-only disk must never take the daemon down.
+export function createFileSink(options: FileSinkOptions): LogOutput {
+  const maxBytes = options.maxBytes ?? constants.LOG_MAX_BYTES;
+  const maxFiles = Math.max(1, options.maxFiles ?? constants.LOG_MAX_FILES);
+
+  try {
+    mkdirSync(dirname(options.path), { recursive: true });
+  } catch { }
+
+  return (level, args) => {
+    try {
+      appendFileSync(options.path, formatFileLine(args) + '\n');
+
+      if (statSync(options.path).size > maxBytes) {
+        rotateLog(options.path, maxFiles);
+      }
+    } catch { }
+  };
+}
 
 // swap the default sink for every Logger (existing and future instances),
 // like setLoggerMode does for prefix/stripTags. returns a no-arg `restore`

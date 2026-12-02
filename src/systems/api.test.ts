@@ -1,0 +1,223 @@
+import { test, expect } from 'bun:test';
+import { createServer, type AddressInfo } from 'net';
+import { mkdtempSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+
+import Engine from '../engine.js';
+import { Config } from '../types.js';
+import ApiSystem from './api.js';
+
+// grab a free loopback port, then release it for the api system
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const port = (server.address() as AddressInfo).port;
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+function buildEngine(overrides: { apiToken?: string; state?: Engine['state'] } = {}): Engine {
+  const engine = new Engine();
+  engine.work = mkdtempSync(join(tmpdir(), 'marvin-api-'));
+  engine.state = overrides.state ?? 'exec';
+  engine.config = {
+    settings: {
+      name: 'marvin',
+      host: '127.0.0.1',
+      port: 7331,
+      logLevel: 'error',
+      apiToken: overrides.apiToken ?? 'secret',
+    },
+    channels: {},
+    models: {},
+    agents: {},
+    tasks: {},
+    mcps: {},
+  } as Config;
+  return engine;
+}
+
+async function withServer<T>(
+  engine: Engine,
+  fn: (port: number, base: string) => Promise<T>,
+): Promise<T> {
+  const system = new ApiSystem(engine);
+  await system.load();
+  const port = (engine.config.settings.port as number);
+  try {
+    return await fn(port, `http://127.0.0.1:${port}`);
+  } finally {
+    await system.drop();
+    rmSync(engine.work, { recursive: true, force: true });
+  }
+}
+
+test('api _health is public', async () => {
+  const engine = buildEngine();
+  engine.config.settings.port = await freePort();
+
+  await withServer(engine, async (_port, base) => {
+    const res = await fetch(`${base}/_health`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, data: {} });
+  });
+});
+
+test('api rejects requests when the token is the default changeme', async () => {
+  const engine = buildEngine({ apiToken: 'changeme' });
+  engine.config.settings.port = await freePort();
+
+  await withServer(engine, async (_port, base) => {
+    const res = await fetch(`${base}/status`, {
+      headers: { Authorization: 'Bearer changeme' },
+    });
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ ok: false, error: 'Unauthorized' });
+  });
+});
+
+test('api rejects requests without a valid token', async () => {
+  const engine = buildEngine();
+  engine.config.settings.port = await freePort();
+
+  await withServer(engine, async (_port, base) => {
+    const missing = await fetch(`${base}/status`);
+    expect(missing.status).toBe(401);
+
+    const wrong = await fetch(`${base}/status`, {
+      headers: { Authorization: 'Bearer nope' },
+    });
+    expect(wrong.status).toBe(401);
+  });
+});
+
+test('api accepts the bearer token and the query token', async () => {
+  const engine = buildEngine({ state: 'exec' });
+  engine.config.settings.port = await freePort();
+
+  await withServer(engine, async (_port, base) => {
+    const header = await fetch(`${base}/status`, {
+      headers: { Authorization: 'Bearer secret' },
+    });
+    expect(header.status).toBe(200);
+    expect(await header.json()).toEqual({ ok: true, data: { state: 'exec' } });
+
+    const query = await fetch(`${base}/status?token=secret`);
+    expect(query.status).toBe(200);
+    expect(await query.json()).toEqual({ ok: true, data: { state: 'exec' } });
+  });
+});
+
+test('api reload calls execReload', async () => {
+  const engine = buildEngine();
+  engine.config.settings.port = await freePort();
+
+  let reloads = 0;
+  engine.execReload = async () => { reloads++; };
+
+  await withServer(engine, async (_port, base) => {
+    const res = await fetch(`${base}/reload`, {
+      headers: { Authorization: 'Bearer secret' },
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, data: {} });
+    expect(reloads).toBe(1);
+  });
+});
+
+test('api chat requires a message', async () => {
+  const engine = buildEngine();
+  engine.config.settings.port = await freePort();
+
+  await withServer(engine, async (_port, base) => {
+    const res = await fetch(`${base}/chat`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer secret', 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ ok: false, error: 'Missing "message" in body' });
+  });
+});
+
+test('api chat returns 404 for an unknown agent', async () => {
+  const engine = buildEngine();
+  engine.config.settings.port = await freePort();
+
+  await withServer(engine, async (_port, base) => {
+    const res = await fetch(`${base}/chat`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer secret', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: 'hi', agentId: 'ghost' }),
+    });
+    expect(res.status).toBe(404);
+  });
+});
+
+test('api chat runs the agent and returns its result', async () => {
+  const engine = buildEngine();
+  engine.config.settings.port = await freePort();
+
+  const calls: Array<{ chatId: string | undefined; message: string }> = [];
+  engine.agents['marvin'] = {
+    sendChat: async (chatId: string | undefined, message: string) => {
+      calls.push({ chatId, message });
+      return { content: 'hello back', steps: 2, usage: 10 };
+    },
+  } as any;
+
+  await withServer(engine, async (_port, base) => {
+    const res = await fetch(`${base}/chat`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer secret', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: 'hi there' }),
+    });
+
+    expect(res.status).toBe(200);
+    const body = await res.json() as any;
+    expect(body.ok).toBe(true);
+    expect(body.data.content).toBe('hello back');
+    expect(body.data.steps).toBe(2);
+    expect(body.data.agentId).toBe('marvin');
+    expect(String(body.data.chatId).startsWith('http-')).toBe(true);
+    expect(calls).toEqual([{ chatId: body.data.chatId, message: 'hi there' }]);
+  });
+});
+
+test('api chat reports an agent error as 500', async () => {
+  const engine = buildEngine();
+  engine.config.settings.port = await freePort();
+
+  engine.agents['marvin'] = {
+    sendChat: async () => ({ content: '', steps: 0, error: 'model exploded' }),
+  } as any;
+
+  await withServer(engine, async (_port, base) => {
+    const res = await fetch(`${base}/chat`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer secret', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: 'hi' }),
+    });
+    expect(res.status).toBe(500);
+    const body = await res.json() as any;
+    expect(body.ok).toBe(false);
+    expect(body.error).toContain('model exploded');
+  });
+});
+
+test('api returns 400 for an unknown command', async () => {
+  const engine = buildEngine();
+  engine.config.settings.port = await freePort();
+
+  await withServer(engine, async (_port, base) => {
+    const res = await fetch(`${base}/nope`, {
+      headers: { Authorization: 'Bearer secret' },
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ ok: false, error: 'Unknown command' });
+  });
+});

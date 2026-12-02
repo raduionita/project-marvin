@@ -1,4 +1,6 @@
 
+import { lookup } from 'dns/promises';
+import { isIP } from 'net';
 import TurndownService from 'turndown';
 import { XMLParser } from "fast-xml-parser";
 
@@ -7,6 +9,82 @@ import type Engine from '../engine.js';
 import * as constants from '../constants.js';
 import logger from '../logger.js';
 import { stripTags, withRetry } from '../helpers/index.js';
+
+// loopback / private / link-local ranges a model must not be able to reach
+// through web_fetch (SSRF guard: cloud metadata, local services, LAN hosts)
+function isPrivateAddress(address: string): boolean {
+  // unwrap IPv4-mapped IPv6 (::ffff:127.0.0.1)
+  const mapped = address.toLowerCase().match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+  if (mapped) return isPrivateAddress(mapped[1]!);
+
+  if (isIP(address) === 4) {
+    const [a, b] = address.split('.').map(Number) as [number, number];
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+  }
+
+  const lower = address.toLowerCase();
+  if (lower === '::' || lower === '::1') return true;
+  if (lower.startsWith('fe80:')) return true;
+  if (/^f[cd][0-9a-f]{2}:/.test(lower)) return true;
+  return false;
+}
+
+// validate scheme + resolve the host, refusing anything that points inside the
+// local network. checked before every request, so redirects are covered too.
+async function assertPublicUrl(raw: string): Promise<URL> {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error(`web_fetch: invalid URL ${raw}`);
+  }
+
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error(`web_fetch: only http/https URLs are allowed (${url.protocol})`);
+  }
+
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  const addresses = isIP(host)
+    ? [host]
+    : (await lookup(host, { all: true })).map((entry) => entry.address);
+
+  if (addresses.length === 0) {
+    throw new Error(`web_fetch: cannot resolve ${host}`);
+  }
+  for (const address of addresses) {
+    if (isPrivateAddress(address)) {
+      throw new Error(`web_fetch: refusing to fetch private address ${address} (${host})`);
+    }
+  }
+
+  return url;
+}
+
+// fetch with manual redirects (max 5), validating every hop
+async function safeFetch(raw: string): Promise<Response> {
+  let current = raw;
+
+  for (let hop = 0; hop <= 5; hop++) {
+    const target = await assertPublicUrl(current);
+    const response = await fetch(target, { redirect: 'manual', signal: AbortSignal.timeout(5_000) });
+
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location');
+      if (!location) return response;
+      current = new URL(location, target).toString();
+      continue;
+    }
+
+    return response;
+  }
+
+  throw new Error('web_fetch: too many redirects');
+}
 
 export default class WebFetchTool extends Tool {
   public meta: ToolMeta = {
@@ -64,7 +142,7 @@ export default class WebFetchTool extends Tool {
     logger.debug('[WebFetchTool.call]', args.url.slice('https://'.length, 64));
 
     const { contentType, text } = await withRetry(async () => {
-      const response = await fetch(args.url, { redirect: 'follow', signal: AbortSignal.timeout(5_000) });
+      const response = await safeFetch(args.url);
       // retry transient server errors, not client errors
       if (response.status === 429 || response.status >= 500) {
         throw new Error(`web_fetch: ${args.url} responded with ${response.status}`);
@@ -72,6 +150,10 @@ export default class WebFetchTool extends Tool {
       const contentType = response.headers.get('content-type') || '';
       const text = await response.text();
       return { contentType, text };
+    }, {
+      // policy rejections (bad scheme, private address) are final: retrying
+      // cannot help, only delay the failure
+      shouldRetry: (err) => !/^web_fetch: (invalid URL|only http|refusing|cannot resolve|too many redirects)/.test((err as Error).message),
     });
 
     let result: string;

@@ -146,3 +146,47 @@ test('tasks add persists continuous when the prompt is accepted', async () => {
     continuous: true,
   });
 });
+
+test('tasks add persists non-default run limits only', async () => {
+  const engine = new Engine();
+  engine.work = mkdtempSync(join(tmpdir(), 'marvin-test-'));
+  engine.config = mockConfig({
+    'my-agent': { enabled: true, model: 'openai/gpt-4o-mini', channels: {} },
+  });
+
+  const cmd = new TasksCommand(engine, []);
+  // agent, name, schedule, continuous, maxSteps, runTimeoutSec, minContentChars
+  answers = ['', 'limited-task', '60', '', '5', '120', '500'];
+  taskPromptSnippet = 'write something';
+  await cmd.execAdd();
+
+  expect(engine.config.tasks!['limited-task']).toEqual({
+    enabled: true,
+    agent: 'my-agent',
+    schedule: 60,
+    continuous: false,
+    maxSteps: 5,
+    runTimeoutMs: 120_000,
+    minContentChars: 500,
+  });
+});
+
+test('tasks add omits default run limits', async () => {
+  const engine = new Engine();
+  engine.work = mkdtempSync(join(tmpdir(), 'marvin-test-'));
+  engine.config = mockConfig({
+    'my-agent': { enabled: true, model: 'openai/gpt-4o-mini', channels: {} },
+  });
+
+  const cmd = new TasksCommand(engine, []);
+  answers = ['', 'plain-task', '60', '', '', '', ''];
+  taskPromptSnippet = 'write something';
+  await cmd.execAdd();
+
+  expect(engine.config.tasks!['plain-task']).toEqual({
+    enabled: true,
+    agent: 'my-agent',
+    schedule: 60,
+    continuous: false,
+  });
+});

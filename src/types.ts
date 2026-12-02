@@ -16,6 +16,12 @@ export interface Config {
     port: number;
     apiToken?: string;
     memory?: boolean;
+    // exit the process on uncaught exceptions / unhandled rejections so the
+    // service manager can restart it (default true)
+    exitOnError?: boolean;
+    // write daemon logs to ~/.marvin/logs/marvin.log with rotation (default
+    // true); false keeps console/journal output only
+    logFile?: boolean;
   };
   channels: Record<string, {
     enabled?: boolean;
@@ -52,6 +58,10 @@ export interface Config {
     input?: string;
     // reuse the task's chat between runs (default false = stateless)
     continuous?: boolean;
+    // per-run limits (clamped by the engine; defaults come from constants)
+    maxSteps?: number;
+    runTimeoutMs?: number;
+    minContentChars?: number;
   }>;
 }
 
@@ -189,10 +199,18 @@ export interface Task {
   schedule: number;
   // timeout = setTimeout()
   timeout: NodeJS.Timeout | null;
+  // true while a run is in flight (guards against overlapping runs)
+  running?: boolean;
   // task prompt for the LLM
   input?: string;
   // reuse the task's chat between runs (chatId = task-<agentId>-<taskId>)
   continuous?: boolean;
+  // max AI steps for one run (clamped 1..100, default DEFAULT_MAX_STEPS)
+  maxSteps?: number;
+  // wall-clock budget for one run in ms (clamped 60s..1h, default 30min)
+  runTimeoutMs?: number;
+  // skip publishing when the result is shorter than this (default 0)
+  minContentChars?: number;
 }
 
 // chat = message history + tools
@@ -262,4 +280,7 @@ export interface Result {
   steps: number;
   error?: string;
   usage?: number;
+  // true when the run stopped at maxSteps or its time budget, so the content
+  // is a partial answer and must not be published as a finished result
+  truncated?: boolean;
 }

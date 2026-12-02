@@ -53,11 +53,17 @@ interface PostMessageCall {
 class MockWebClient implements IWebClient {
   public postMessageCalls: PostMessageCall[] = [];
   public postMessageResult: ChatPostMessageResponse | null = null;
+  // optional per-call results (chunking/retry tests); falls back to postMessageResult
+  public postMessageQueue: ChatPostMessageResponse[] = [];
   public conversationListResult: any = { ok: true, channels: [] };
   public authTestResult: any = { ok: true, user_id: 'U12345678' };
 
   setPostMessageResult(result: ChatPostMessageResponse) {
     this.postMessageResult = result;
+  }
+
+  queuePostMessageResults(results: ChatPostMessageResponse[]) {
+    this.postMessageQueue = [...results];
   }
 
   setConversationListResult(result: any) {
@@ -71,6 +77,7 @@ class MockWebClient implements IWebClient {
   public chat = {
     postMessage: async (args: ChatPostMessageArguments): Promise<ChatPostMessageResponse> => {
       this.postMessageCalls.push(args);
+      if (this.postMessageQueue.length > 0) return this.postMessageQueue.shift()!;
       return this.postMessageResult!;
     },
   };
@@ -877,4 +884,122 @@ test('onDisconnected logs warning with error', async () => {
 
   expect(lines[0]).toContain('disconnected');
   restore();
+});
+
+// ============================================================================
+// chunking + retry tests (long autonomous posts)
+// ============================================================================
+
+const okResult = (ts: string): ChatPostMessageResponse => ({
+  ok: true, ts, channel: 'C123', message: { text: 'sent', ts },
+}) as ChatPostMessageResponse;
+
+test('sendMessage() splits long articles into chained posts', async () => {
+  const { channel } = buildEngine();
+  await channel.load();
+
+  channel.mockWeb.queuePostMessageResults([okResult('1.1'), okResult('1.2'), okResult('1.3')]);
+
+  // 30k chars of paragraphs -> 3 chunks below SLACK_MAX_BLOCK_CHARS
+  const content = Array.from({ length: 30 }, (_, i) => `paragraph ${i} ` + 'x'.repeat(990)).join('\n\n');
+  const result = await channel.sendMessage({ role: 'assistant', content, group: 'C123' });
+
+  expect(channel.mockWeb.postMessageCalls.length).toBe(3);
+  const calls = channel.mockWeb.postMessageCalls;
+
+  // every chunk stays under the block limit
+  for (const call of calls) {
+    const block = (call.blocks as any[]).find((b) => b.type === 'markdown');
+    expect(block.text.length <= constants.SLACK_MAX_BLOCK_CHARS).toBe(true);
+  }
+
+  // chunk 1 is the root post, the rest are replies under it
+  expect(calls[0]!.thread_ts).toBeUndefined();
+  expect(calls[1]!.thread_ts).toBe('1.1');
+  expect(calls.at(-1)!.thread_ts).toBe('1.1');
+  // divider only once
+  expect(calls[0]!.blocks![0]).toEqual({ type: 'divider' });
+  expect((calls[1]!.blocks as any[]).some((b) => b.type === 'divider')).toBe(false);
+  expect(result.ok).toBe(true);
+  expect(result.ts).toBe('1.1');
+});
+
+test('sendMessage() continues an existing thread from the first chunk', async () => {
+  const { channel } = buildEngine();
+  await channel.load();
+
+  channel.mockWeb.queuePostMessageResults([okResult('2.1'), okResult('2.2')]);
+
+  const content = 'a'.repeat(constants.SLACK_MAX_BLOCK_CHARS + 10);
+  await channel.sendMessage({ role: 'assistant', content, group: 'C123', thread: '1.999' });
+
+  const calls = channel.mockWeb.postMessageCalls;
+  expect(calls[0]!.thread_ts).toBe('1.999');
+  expect(calls[1]!.thread_ts).toBe('2.1');
+});
+
+test('sendMessage() retries a rate-limited chunk', async () => {
+  const { channel } = buildEngine();
+  await channel.load();
+
+  channel.mockWeb.queuePostMessageResults([
+    { ok: false, error: 'ratelimited', retryAfter: 0.001 } as ChatPostMessageResponse,
+    okResult('3.1'),
+  ]);
+
+  const result = await channel.sendMessage({ role: 'assistant', content: 'hello', group: 'C123' });
+
+  expect(channel.mockWeb.postMessageCalls.length).toBe(2);
+  expect(result.ok).toBe(true);
+  expect(result.ts).toBe('3.1');
+});
+
+test('sendMessage() gives up after exhausting retries', async () => {
+  const { channel } = buildEngine();
+  await channel.load();
+
+  channel.mockWeb.queuePostMessageResults([
+    { ok: false, error: 'ratelimited', retryAfter: 0.001 } as ChatPostMessageResponse,
+    { ok: false, error: 'ratelimited', retryAfter: 0.001 } as ChatPostMessageResponse,
+    { ok: false, error: 'ratelimited', retryAfter: 0.001 } as ChatPostMessageResponse,
+  ]);
+
+  const result = await channel.sendMessage({ role: 'assistant', content: 'hello', group: 'C123' });
+
+  expect(channel.mockWeb.postMessageCalls.length).toBe(constants.SLACK_SEND_RETRIES);
+  expect(result.ok).toBe(false);
+  expect(result.error).toBe('ratelimited');
+});
+
+test('sendMessage() does not retry non-transient errors', async () => {
+  const { channel } = buildEngine();
+  await channel.load();
+
+  channel.mockWeb.setPostMessageResult({ ok: false, error: 'channel_not_found', message: {} } as ChatPostMessageResponse);
+
+  const result = await channel.sendMessage({ role: 'assistant', content: 'hello', group: 'C123' });
+
+  expect(channel.mockWeb.postMessageCalls.length).toBe(1);
+  expect(result.ok).toBe(false);
+});
+
+test('sendMessage() halves a chunk Slack rejects as too long', async () => {
+  const { channel } = buildEngine();
+  await channel.load();
+
+  channel.mockWeb.queuePostMessageResults([
+    { ok: false, error: 'msg_too_long', message: {} } as ChatPostMessageResponse,
+    okResult('4.1'),
+    okResult('4.2'),
+  ]);
+
+  const content = 'y'.repeat(200);
+  const result = await channel.sendMessage({ role: 'assistant', content, group: 'C123' });
+
+  expect(channel.mockWeb.postMessageCalls.length).toBe(3);
+  const calls = channel.mockWeb.postMessageCalls;
+  // first retry is the head half (new root), the tail replies under it
+  expect(calls[1]!.thread_ts).toBeUndefined();
+  expect(calls[2]!.thread_ts).toBe('4.1');
+  expect(result.ok).toBe(true);
 });

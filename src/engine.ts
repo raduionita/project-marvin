@@ -13,8 +13,8 @@ import { listSkills, loadSkill } from "./skills/index.js";
 import { listModels } from "./models/index.js";
 import type BrowserSystem from "./systems/browser.js";
 
-// stable chat id for a continuous task; agent id is included so switching the
-// task's agent starts a fresh conversation
+// stable chat id for a continuous task; the agent id is part of it, so
+// switching the task's agent starts a fresh conversation
 export function taskChatId(agentId: string, taskId: string): string {
   return `task-${agentId}-${taskId}`;
 }
@@ -106,22 +106,7 @@ export default class Engine {
 
     // for each task, start setTimeout
     for (const [taskId, task] of Object.entries(this.tasks)) {
-      // route each task to its handler by type
-      let run: (taskId: string) => void;
-      switch (task.type) {
-        case 'monitor':
-          run = this.execMonitor.bind(this);
-          break;
-        case 'sweep':
-          run = this.execSweep.bind(this);
-          break;
-        case 'task':
-        default:
-          run = this.execTask.bind(this);
-          break;
-      }
-
-      task.timeout = setTimeout(run, task.schedule, taskId);
+      this.schedule(task, task.schedule, taskId);
       logger.debug('[Engine.execAgents]', `task [${taskId}] (${task.type}) scheduled (${task.schedule}ms) (agent ${task.agent?.id})`);
     }
 
@@ -459,7 +444,9 @@ export default class Engine {
         identity: identity,
         channels: {},
         model: model,
-        tools: { ...this.tools },
+        // live reference (not a copy): tools registered later (mcp reconnect,
+        // late registration) must reach the orchestrator's schema too
+        tools: this.tools,
       });
 
       logger.info('[Engine.loadAgents]',`agent "${marvinId}" loaded`);
@@ -562,6 +549,15 @@ export default class Engine {
         enabled = false;
       }
 
+      // optional per-run limits, clamped so a bad config can't hang the task
+      // or spend the whole context budget in a single run
+      const clamp = (value: number | undefined, min: number, max: number): number | undefined =>
+        value === undefined ? undefined : Math.min(Math.max(Math.floor(value), min), max);
+
+      const maxSteps = clamp(task.maxSteps, constants.TASK_MAX_STEPS_MIN, constants.TASK_MAX_STEPS_MAX);
+      const runTimeoutMs = clamp(task.runTimeoutMs, constants.TASK_RUN_TIMEOUT_MIN_MS, constants.TASK_RUN_TIMEOUT_MAX_MS) ?? constants.TASK_RUN_TIMEOUT_MS;
+      const minContentChars = clamp(task.minContentChars, constants.TASK_MIN_CONTENT_MIN, constants.TASK_MIN_CONTENT_MAX) ?? 0;
+
       // add task to the engine
       this.tasks[taskId] = {
         id: taskId,
@@ -572,9 +568,18 @@ export default class Engine {
         timeout: null,
         input: input,
         continuous: task.continuous === true,
+        maxSteps: maxSteps,
+        runTimeoutMs: runTimeoutMs,
+        minContentChars: minContentChars,
       } as Task;
 
-      logger.info('[Engine.loadTasks]', `task "${taskId}" created (agent ${agent.id}${task.continuous === true ? ', continuous' : ''})`);
+      const extras = [
+        task.continuous === true ? 'continuous' : '',
+        maxSteps !== undefined ? `maxSteps ${maxSteps}` : '',
+        minContentChars > 0 ? `minContent ${minContentChars}` : '',
+      ].filter(Boolean).join(', ');
+
+      logger.info('[Engine.loadTasks]', `task "${taskId}" created (agent ${agent.id}${extras ? `, ${extras}` : ''})`);
     }
 
     logger.debug('[Engine.loadTasks]', `[${Object.keys(this.tasks).join(',')}]`);
@@ -681,6 +686,29 @@ export default class Engine {
     this.systems = {};
   }
 
+  // schedule the next run of a task. always clears the pending timer first, so
+  // a task can never end up with two live timers (and two overlapping runs).
+  private schedule(task: Task, ms: number, taskId: string): NodeJS.Timeout {
+    if (task.timeout) clearTimeout(task.timeout);
+
+    let run: (taskId: string) => void;
+    switch (task.type) {
+      case 'monitor':
+        run = this.execMonitor.bind(this);
+        break;
+      case 'sweep':
+        run = this.execSweep.bind(this);
+        break;
+      case 'task':
+      default:
+        run = this.execTask.bind(this);
+        break;
+    }
+
+    task.timeout = setTimeout(run, ms, taskId);
+    return task.timeout;
+  }
+
   // drop and re-exec the engine
   async execReload() {
     logger.debug('[Engine.execReload]');
@@ -690,8 +718,6 @@ export default class Engine {
     // re-load & in dependency order and exec
     await this.exec();
   }
-
-  // for each agent, for each task, start setTimeout
 
   // monitors the state: checks agents and tasks, then reschedules itself
   async execMonitor(taskId: string) {
@@ -709,7 +735,19 @@ export default class Engine {
       logger.error('[Engine.execMonitor]', `task ${taskId} NOT found`);
       return;
     }
-    
+
+    // a failing ping/reload must never kill the monitor chain
+    try {
+      await this.monitorPass();
+    } catch (err) {
+      logger.error('[Engine.execMonitor]', `monitor pass failed:`, err);
+    } finally {
+      this.schedule(task, task.schedule, taskId);
+    }
+  }
+
+  // one monitor pass: log state, ping mcps, reload the dead ones, check browser
+  private async monitorPass() {
     // log agents and their tasks
     logger.info('[Engine.execMonitor]', `agents:`);
     for (const [agentId, agent] of Object.entries(this.agents)) {
@@ -744,15 +782,28 @@ export default class Engine {
       // drop the dead connection (expired session, dead process) and
       // reconnect only this mcp
       logger.warn('[Engine.execMonitor]', `mcp "${mcpId}" is offline, reloading`);
-      if (mcp) await this.dropMcp(mcpId);
-      await this.loadMcp(mcpId, config);
+      try {
+        if (mcp) await this.dropMcp(mcpId);
+      } catch (err) {
+        logger.warn('[Engine.execMonitor]', `mcp "${mcpId}" drop failed:`, err);
+      }
+      try {
+        await this.loadMcp(mcpId, config);
+      } catch (err) {
+        logger.error('[Engine.execMonitor]', `mcp "${mcpId}" reload failed:`, err);
+      }
     }
 
     // check browser system: a crashed obscura/chrome process leaves a stale
     // cdp connection, so ping it and rebuild the whole system when dead
     const browser = this.systems['browser'] as BrowserSystem | undefined;
     if (browser) {
-      const alive = await browser.ping();
+      let alive = false;
+      try {
+        alive = await browser.ping();
+      } catch (err) {
+        logger.warn('[Engine.execMonitor]', 'browser ping failed:', err);
+      }
 
       logger.info('[Engine.execMonitor]', `browser:`);
       logger.info('[Engine.execMonitor]', `  - mode: ${browser.browserMode}`);
@@ -768,12 +819,13 @@ export default class Engine {
         }
 
         delete this.systems['browser'];
-        await this.loadSystems();
+        try {
+          await this.loadSystems();
+        } catch (err) {
+          logger.error('[Engine.execMonitor]', 'browser reload failed:', err);
+        }
       }
     }
-
-    // re-schedule next execution
-    task.timeout = setTimeout(this.execMonitor.bind(this), task.schedule, taskId);
   }
 
   // removes cached chats idle for longer than the TTL, then reschedules itself
@@ -837,10 +889,13 @@ export default class Engine {
 
     logger.info('[Engine.execSweep]', `removed ${removed} idle chat(s), keeping ${keep.size} continuous chat(s)`);
 
-    const schedule = Math.max(constants.SWEEP_TASK_MS, removed === 0 ? task.schedule * 2 : constants.SWEEP_TASK_MS);
+    // back off while there is nothing to reclaim, but stay bounded so a newly
+    // idle chat is never left around for long; reset on a productive pass
+    const next = Math.min(Math.max(task.schedule * 2, constants.SWEEP_MIN_MS), constants.SWEEP_MAX_MS);
+    task.schedule = removed > 0 ? constants.SWEEP_MIN_MS : next;
 
     // re-schedule next execution
-    task.timeout = setTimeout(this.execSweep.bind(this), schedule, taskId);
+    this.schedule(task, task.schedule, taskId);
   }
 
   // prompts the LLM with the task input, sends the result through channels, then reschedules
@@ -860,67 +915,109 @@ export default class Engine {
       return;
     }
 
-    // check if task is enabled
-    if (!task.enabled) {
-      logger.info('[Engine.execTask]', `task ${taskId} skipped (task disabled)`);
-      return task.timeout = setTimeout(this.execTask.bind(this), task.schedule, taskId);
+    // a slow run must not be joined by the timer it scheduled itself
+    if (task.running) {
+      logger.warn('[Engine.execTask]', `task ${taskId} skipped (already running)`);
+      return;
     }
 
-    // task must have an input
-    if (!task.input) {
-      logger.info('[Engine.execTask]', `task ${taskId} skipped (no input)`);
-      return task.timeout = setTimeout(this.execTask.bind(this), task.schedule, taskId);
-    }
-
-    // check if agent exists
-    const agent = task.agent;
-    if (!agent) {
-      logger.info('[Engine.execTask]', `task ${taskId} skipped (agent not found)`);
-      return task.timeout = setTimeout(this.execTask.bind(this), task.schedule, taskId);
-    }
-
-    // check if agent is enabled
-    if (!agent.enabled) {
-      logger.info('[Engine.execTask]', `task ${taskId} skipped (agent disabled)`);
-      return task.timeout = setTimeout(this.execTask.bind(this), task.schedule, taskId);
-    }
-
-    // continuous tasks keep their conversation across runs; stateless tasks
-    // (default) start from a clean chat and never write one to disk.
-    const chatId = task.continuous ? taskChatId(agent.id, taskId) : undefined;
-
-    // ! set task input as user message to LLM
-    const result = await agent.sendChat(chatId, task.input, false);
-    if (result.error) {
-      logger.error('[Engine.execTask]', `no result from sendChat for task ${taskId}:`, result.error);
-      return task.timeout = setTimeout(this.execTask.bind(this), task.schedule, taskId);
-    }
-
-    // send final result through configured channels
-    for (const [channelId, groupId] of Object.entries(agent.channels)) {
-      try {
-        const channel = this.channels[channelId];
-        // verify channel exists, warn if not, then skip
-        if (!channel) {
-          logger.warn('[Engine.execTask]', `channel ${channelId} not found, skipping`);
-          continue;
-        }
-
-        // ! send message to the channel
-        const reply = await channel.sendMessage({ role: 'assistant', content: result.content, group: groupId, agent: agent.id, model: agent.model?.model } as Message);
-        if (!reply.ok) {
-          logger.warn('[Engine.execTask]', `channel ${channelId} send failed, skipping`);
-          continue;
-        }
-
-        // try to send, log error if failed, continue
-        logger.info('[Engine.execTask]', `message sent to channel ${channelId}:${groupId}`);
-      } catch (err) {
-        logger.error('[Engine.execTask]', `channel ${channelId} send failed:`, err);
+    task.running = true;
+    try {
+      // check if task is enabled
+      if (!task.enabled) {
+        logger.info('[Engine.execTask]', `task ${taskId} skipped (task disabled)`);
+        return;
       }
-    }
 
-    // ! re-schedule next execution
-    return task.timeout = setTimeout(this.execTask.bind(this), task.schedule, taskId);
+      // task must have an input
+      if (!task.input) {
+        logger.info('[Engine.execTask]', `task ${taskId} skipped (no input)`);
+        return;
+      }
+
+      // check if agent exists
+      const agent = task.agent;
+      if (!agent) {
+        logger.info('[Engine.execTask]', `task ${taskId} skipped (agent not found)`);
+        return;
+      }
+
+      // check if agent is enabled
+      if (!agent.enabled) {
+        logger.info('[Engine.execTask]', `task ${taskId} skipped (agent disabled)`);
+        return;
+      }
+
+      // continuous tasks keep their conversation across runs; stateless tasks
+      // (default) start from a clean chat and never write one to disk.
+      const chatId = task.continuous ? taskChatId(agent.id, taskId) : undefined;
+
+      // ! set task input as user message to LLM
+      const result = await agent.sendChat(
+        chatId,
+        task.input,
+        false,
+        task.maxSteps ?? constants.DEFAULT_MAX_STEPS,
+        task.runTimeoutMs ?? constants.TASK_RUN_TIMEOUT_MS,
+        {
+          kind: 'task',
+          id: task.id,
+          // where the result will be published, so the model knows its audience
+          outputs: Object.entries(agent.channels).map(([channelId, groupId]) => `${channelId}:${groupId}`),
+        },
+      );
+      if (result.error) {
+        logger.error('[Engine.execTask]', `no result from sendChat for task ${taskId}:`, result.error);
+        return;
+      }
+
+      // publish guard: a task must never post a partial, empty, or too-short
+      // result to the user as if it were finished work
+      const content = (result.content || '').trim();
+      const minContentChars = task.minContentChars ?? 0;
+
+      if (result.truncated) {
+        logger.error('[Engine.execTask]', `task ${taskId} hit its step/time limit, skipping publish`);
+        return;
+      }
+      if (!content) {
+        logger.error('[Engine.execTask]', `task ${taskId} produced an empty result, skipping publish`);
+        return;
+      }
+      if (content.length < minContentChars) {
+        logger.error('[Engine.execTask]', `task ${taskId} result too short (${content.length} < ${minContentChars}), skipping publish`);
+        return;
+      }
+
+      // send final result through configured channels
+      for (const [channelId, groupId] of Object.entries(agent.channels)) {
+        try {
+          const channel = this.channels[channelId];
+          // verify channel exists, warn if not, then skip
+          if (!channel) {
+            logger.warn('[Engine.execTask]', `channel ${channelId} not found, skipping`);
+            continue;
+          }
+
+          // ! send message to the channel
+          const reply = await channel.sendMessage({ role: 'assistant', content: content, group: groupId, agent: agent.id, model: agent.model?.model } as Message);
+          if (!reply.ok) {
+            logger.warn('[Engine.execTask]', `channel ${channelId} send failed, skipping`);
+            continue;
+          }
+
+          // try to send, log error if failed, continue
+          logger.info('[Engine.execTask]', `message sent to channel ${channelId}:${groupId}`);
+        } catch (err) {
+          logger.error('[Engine.execTask]', `channel ${channelId} send failed:`, err);
+        }
+      }
+    } catch (err) {
+      // a failing run must never break the task chain: log and keep going
+      logger.error('[Engine.execTask]', `task ${taskId} failed:`, err);
+    } finally {
+      task.running = false;
+      this.schedule(task, task.schedule, taskId);
+    }
   }
 }

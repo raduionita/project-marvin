@@ -9,6 +9,7 @@ import * as constants from '../constants.js';
 import logger from '../logger.js';
 import { read } from 'node:fs';
 import { readError } from '../helpers/error.js';
+import { delay } from '../helpers/index.js';
 
 // commands that mutate/restart the daemon itself (or serve it) and are
 // therefore not callable from Slack
@@ -151,9 +152,68 @@ export default class SlackChannel extends Channel {
   }
 
   // send a message to Slack, optionally as a thread reply
+  // split long markdown into Slack-sized pieces, preferring paragraph then
+  // line boundaries before falling back to a hard cut.
+  protected static split(content: string, max: number): string[] {
+    if (max <= 0 || content.length <= max) return [content];
+
+    const chunks: string[] = [];
+    let rest = content;
+    while (rest.length > max) {
+      const window = rest.slice(0, max);
+      let cut = window.lastIndexOf('\n\n');
+      if (cut < max / 2) cut = window.lastIndexOf('\n');
+      if (cut < max / 2) cut = max;
+
+      chunks.push(rest.slice(0, cut).trimEnd());
+      rest = rest.slice(cut).replace(/^\n+/, '');
+    }
+    if (rest.length > 0) chunks.push(rest);
+
+    return chunks;
+  }
+
+  // one postMessage with retries for rate limits and transient failures.
+  // (a thrown SDK error carries its HTTP status on `code`)
+  protected async postChunk(channel: string, text: string, divider: boolean, thread?: string): Promise<ChatPostMessageResponse> {
+    let last: ChatPostMessageResponse | null = null;
+
+    for (let attempt = 0; attempt < constants.SLACK_SEND_RETRIES; attempt++) {
+      try {
+        last = await this.webClient.chat.postMessage({
+          channel,
+          thread_ts: thread || undefined,
+          // the LLM output is markdown; Slack renders it via the legacy
+          // "markdown" block type (headers, bold, links, ...)
+          blocks: [
+            ...(divider ? [{ type: 'divider' as const }] : []),
+            { type: 'markdown', text },
+          ],
+        });
+
+        if (last.ok || last.error !== 'ratelimited') return last;
+
+        // rate limited: honour Retry-After, else back off 1s, 2s, ...
+        const retryAfter = Number((last as { retryAfter?: number }).retryAfter) || 0;
+        const wait = retryAfter > 0 ? retryAfter * 1000 : 1000 * 2 ** attempt;
+        logger.warn('[SlackChannel.postChunk]', `rate limited, retrying in ${wait}ms`);
+        await delay(wait);
+      } catch (err) {
+        const code = Number((err as { code?: number }).code);
+        const retriable = Number.isFinite(code) && code >= 500;
+        if (!retriable || attempt === constants.SLACK_SEND_RETRIES - 1) throw err;
+
+        logger.warn('[SlackChannel.postChunk]', `transient failure (${code}), retrying`);
+        await delay(1000 * 2 ** attempt);
+      }
+    }
+
+    return last!;
+  }
+
   public async sendMessage(message: Message) : Promise<SlackResponse> {
     try {
-      logger.info('[SlackChannel.sendMessage]', `group=${message.group || '(none)'} thread=${message.thread || '(none)'}}`);
+      logger.info('[SlackChannel.sendMessage]', `group=${message.group || '(none)'} thread=${message.thread || '(none)'}`);
 
       // need web client
       if (!this.webClient) {
@@ -166,38 +226,55 @@ export default class SlackChannel extends Channel {
         return { ts: '', ok: false, error: 'no channel provided', message: '(no channel)' };
       }
 
-      // always send a markdown block: the LLM output is markdown, Slack renders
-      // it (headers, bold, links, ...) via the legacy "markdown" block type
-      const response = await this.webClient.chat.postMessage({
-        channel: message.group,
-        thread_ts: message.thread || undefined,
-        blocks: [{
-          type: "divider"
-        },{ 
-          type: 'markdown', 
-          text: message.content 
+      // long articles are split into several posts; chunk 1 continues the
+      // requested thread, chunks 2..N go under chunk 1
+      const chunks = SlackChannel.split(message.content, constants.SLACK_MAX_BLOCK_CHARS);
+      let firstTs = '';
+      let channelOut = message.group;
+
+      for (let i = 0; i < chunks.length; i++) {
+        let halved = 0;
+
+        while (true) {
+          const text = chunks[i]!;
+          const thread = i === 0 ? message.thread || undefined : firstTs || undefined;
+          const response = await this.postChunk(message.group, text, i === 0, thread);
+
+          if (response.ok) {
+            if (i === 0) firstTs = response.message?.ts || '';
+
+            // a mismatch between the requested channel and the response is worth a warning
+            if (response.channel && response.channel !== message.group) {
+              logger.warn('[SlackChannel.sendMessage]', `channel mismatch: expected ${message.group}, got ${response.channel}`);
+            }
+            channelOut = response.channel || channelOut;
+            break;
+          }
+
+          // Slack rejects blocks over its size limit even below ours: halve and retry
+          if (response.error === 'msg_too_long' && text.length > 1 && halved < 4) {
+            const middle = Math.max(1, Math.floor(text.length / 2));
+            const boundary = text.lastIndexOf('\n', middle);
+            const cut = boundary > 0 ? boundary : middle;
+
+            logger.warn('[SlackChannel.sendMessage]', `message too long (${text.length} chars), splitting`);
+            chunks.splice(i, 1, text.slice(0, cut), text.slice(cut));
+            halved++;
+            continue;
+          }
+
+          const hint = this.errorToHint(response.error);
+          logger.error('[SlackChannel.sendMessage]', 'response NOT ok:', response.error, hint);
+          return { ts: firstTs, ok: false, error: response.error, message: hint || '(slack response not ok)' };
         }
-      ]});
-
-      // check if response is ok
-      if (!response.ok) {
-        const hint = this.errorToHint(response.error);
-        logger.error('[SlackChannel.sendMessage]', 'response NOT ok:', response.error, hint);
-        return { ts: '', ok: false, error: response.error, message: hint || '(slack response not ok)' };
-      }
-
-      // we should know if there is a mismatch between the channel in the message and the response
-      if (response.channel !== message.group) {
-        logger.warn('[SlackChannel.sendMessage]', `channel mismatch: expected ${message.group}, got ${response.channel}`);
-        response.error = '(slack channel mismatch)';
       }
 
       return {
-        ts: response.message?.ts || '',
+        ts: firstTs,
         ok: true,
-        error: response.error || '',
-        message: response.message?.text || '',
-        channel: response.channel || message.group || '',
+        error: '',
+        message: chunks.length > 1 ? `(sent in ${chunks.length} messages)` : '',
+        channel: channelOut,
       }
     } catch (err) {
       logger.error('[SlackChannel.sendMessage]', 'failed to send message:', readError(err));

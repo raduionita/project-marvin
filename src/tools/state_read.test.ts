@@ -3,7 +3,7 @@ import Engine from '../engine.js';
 import { Logger } from '../logger.js';
 import { Model, Config, Chat, Reply, Task } from '../types.js';
 import { Agent } from '../agent.js';
-import MarvinStateTool from './marvin_state.js';
+import StateReadTool from './state_read.js';
 
 class FakeModel extends Model {
   constructor(engine: Engine, config: { [key: string]: any }) {
@@ -49,53 +49,54 @@ function mockEngine(): Engine {
   return engine;
 }
 
-test('marvinState tool metadata', () => {
+test('stateRead tool metadata', () => {
   const engine = mockEngine();
-  const tool = new MarvinStateTool(engine);
-  expect(tool.meta.function.name).toBe('marvin_state');
+  const tool = new StateReadTool(engine);
+  expect(tool.meta.function.name).toBe('state_read');
   expect(tool.meta.function.description).toContain('runtime state');
 });
 
-test('marvinState returns a full summary', async () => {
+test('stateRead returns a full summary', async () => {
   const engine = mockEngine();
-  const tool = new MarvinStateTool(engine);
+  const tool = new StateReadTool(engine);
 
-  const result = await tool.call({});
+  const result: { [key: string]: any } = await tool.call({});
 
   expect(result.agents['marvin'].enabled).toBe(true);
   expect(result.agents['marvin'].model).toBe('gpt-4o-mini');
   expect(result.tasks['marvin/status'].schedule).toBe(3600000);
+  expect(result.tasks['marvin/status'].continuous).toBe(false);
   expect(result.models['llm'].provider).toBe('openai');
   expect(result.channels['slack'].enabled).toBe(true);
   expect(result.settings.name).toBe('marvin');
 });
 
-test('marvinState filters by area', async () => {
+test('stateRead filters by area', async () => {
   const engine = mockEngine();
-  const tool = new MarvinStateTool(engine);
+  const tool = new StateReadTool(engine);
 
-  const agents = await tool.call({ area: 'agents' });
+  const agents: { [key: string]: any } = await tool.call({ area: 'agents' });
   expect(agents.agents).toBeDefined();
   expect(agents.tasks).toBeUndefined();
 
-  const models = await tool.call({ area: 'models' });
+  const models: { [key: string]: any } = await tool.call({ area: 'models' });
   expect(models.models['llm'].model).toBe('gpt-4o-mini');
   expect(models.agents).toBeUndefined();
 });
 
-test('marvinState reports an unknown area', async () => {
+test('stateRead reports an unknown area', async () => {
   const engine = mockEngine();
-  const tool = new MarvinStateTool(engine);
+  const tool = new StateReadTool(engine);
 
   const result = await tool.call({ area: 'bogus' });
   expect(result.error).toContain('unknown area');
 });
 
-test('marvinState handles an empty engine', async () => {
+test('stateRead handles an empty engine', async () => {
   const engine = new Engine();
-  const tool = new MarvinStateTool(engine);
+  const tool = new StateReadTool(engine);
 
-  const result = await tool.call({});
+  const result: { [key: string]: any } = await tool.call({});
   expect(result.agents).toEqual({});
   expect(result.models).toEqual({});
   expect(result.tasks).toEqual({});

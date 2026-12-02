@@ -54,8 +54,11 @@ test('listTools includes known tools', () => {
   expect(tools).toContain('web_browse');
   expect(tools).toContain('read_file');
   expect(tools).toContain('edit_file');
-  expect(tools).toContain('marvin_state');
-  expect(tools).toContain('marvin_config');
+  expect(tools).toContain('state_read');
+  expect(tools).toContain('state_write');
+  expect(tools).toContain('config_read');
+  expect(tools).toContain('config_write');
+  expect(tools).toContain('engine_reload');
   expect(tools).toContain('end_chat');
 });
 

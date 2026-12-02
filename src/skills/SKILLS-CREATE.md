@@ -20,7 +20,7 @@ A skill file is plain markdown with:
 - Write instructions the agent can follow without any external context:
   - concrete steps, numbered where order matters
   - what to read/write, what tools to call (`edit_file`,
-    `read_file`, `marvin_config`, `web_search`, ...)
+    `read_file`, `config_read`, `web_search`, ...)
   - do's and don'ts, format examples, edge cases
 - Do not use front-matter, YAML, or code fences around the whole file.
 - Aim for concise, actionable guidance. Avoid filler text.

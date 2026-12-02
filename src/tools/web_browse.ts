@@ -96,8 +96,8 @@ export default class WebBrowseTool extends Tool {
       // output
       title = await page.title();
       body  = this.turndown.turndown(body).slice(0, constants.MAX_TOOL_RESULT_CHARS);
-    } catch (error) {
-      logger.error('[WebBrowseTool.call]', 'error:', readError(error), 'url:', url);
+    } catch (err) {
+      logger.error('[WebBrowseTool.call]', 'error:', readError(err), 'url:', url);
       title = 'error';
       error = 'web_browse: error';
     } finally {

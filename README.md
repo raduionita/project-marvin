@@ -189,6 +189,16 @@ Tasks are stateless by default: every run starts from a clean chat. Set `"contin
 
 Long-term memory (the `remember` tool, `~/.marvin/agents/<agent>/memories.json`) is separate from task continuity. It is injected into a transient user context block on every turn, never into the persisted system prompt, so the prompt prefix stays cacheable. Scheduled task runs do not auto-memorize; an agent can call `remember` explicitly when a task produces a durable fact.
 
+Each task can also bound a run: `maxSteps` (1-100, default 20), `runTimeoutMs` (60s-1h, default 30min) and `minContentChars` (default 0). A task result is only delivered when the run completed, produced non-empty content, and reached `minContentChars` — partial (step/time-limited) or empty results are logged and never published.
+
+### Channels
+
+Slack is the only implemented channel. Long messages are split into multiple posts (chunks after the first are threaded under it), and rate limits (`ratelimited` / HTTP 5xx) are retried with backoff. `telegram` and `whatsapp` are stubs: they log a warning and return `ok: false` instead of posting.
+
+### Operations
+
+`serve` writes to the console and to `~/.marvin/logs/marvin.log`, rotating at 5MB and keeping 7 archives (`settings.logFile: false` keeps console/journal only). Fatal `uncaughtException` / `unhandledRejection` exit with code 1 so systemd restarts the daemon (`Restart=always`); set `settings.exitOnError: false` to keep running instead. The systemd unit sends stdout/stderr to the journal, while `marvin logs` reads the rotated file.
+
 ---
 
 ## Server Deployment (Linux systemd)

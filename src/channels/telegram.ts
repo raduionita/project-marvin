@@ -19,9 +19,14 @@ export default class TelegramChannel extends Channel {
   
   async sendMessage(message: Message) : Promise<any> {
     logger.debug('[TelegramChannel.sendMessage]', 'submit:', JSON.stringify(message));
+    // stub: never posts. returning a failure keeps the task loop from throwing
+    // on `reply.ok` and makes the skipped delivery visible in the logs.
+    logger.warn('[TelegramChannel.sendMessage]', 'telegram is not implemented, dropping message');
+    return { ts: '', ok: false, error: 'telegram channel not implemented' };
   }
 
   async info(): Promise<{ groups: { [key: string]: string } }> {
-    throw new Error('Method not implemented.');
+    logger.warn('[TelegramChannel.info]', 'telegram is not implemented');
+    return { groups: {} };
   }
 }

@@ -1,5 +1,8 @@
 import { test, expect } from 'bun:test';
-import { Logger, logger, resolveLogLevel, shouldLog, LEVEL_PREFIXES, setLoggerMode, setDefaultOutput, LogMethod, LogOutput } from './logger.js';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { Logger, logger, resolveLogLevel, shouldLog, LEVEL_PREFIXES, setLoggerMode, setDefaultOutput, addDefaultOutput, createFileSink, LogMethod, LogOutput } from './logger.js';
 
 test('resolveLogLevel reads MARVIN_LOG_LEVEL and falls back to default', () => {
   const prev = process.env.MARVIN_LOG_LEVEL;
@@ -168,4 +171,71 @@ test('Logger uses the shared default output when no override is set', () => {
 test('default exported logger is a Logger instance', () => {
   expect(logger).toBeInstanceOf(Logger);
   expect(logger.getLevel()).toBe(resolveLogLevel());
+});
+
+
+// ==================== file sink ====================
+
+test('createFileSink appends plain timestamped lines and creates the directory', () => {
+  const work = mkdtempSync(join(tmpdir(), 'marvin-log-'));
+  const path = join(work, 'logs', 'marvin.log');
+  const sink = createFileSink({ path });
+
+  sink('info', ['[INF]', '[SlackChannel.sendMessage]', 'hello', 42]);
+
+  const line = readFileSync(path, 'utf-8').trim();
+  expect(line).toMatch(/^\[\d{4}-\d{2}-\d{2}T[^\]]+\] \[INF\] \[SlackChannel.sendMessage\] hello 42$/);
+  expect(line).not.toContain('\x1b[');
+  rmSync(work, { recursive: true, force: true });
+});
+
+test('createFileSink rotates the log once it passes maxBytes', () => {
+  const work = mkdtempSync(join(tmpdir(), 'marvin-log-'));
+  const path = join(work, 'marvin.log');
+  const sink = createFileSink({ path, maxBytes: 40, maxFiles: 7 });
+
+  sink('info', ['first line that is definitely longer than forty bytes']);
+  expect(existsSync(`${path}.1`)).toBe(true);
+  expect(readFileSync(`${path}.1`, 'utf-8')).toContain('first line');
+
+  // the next write starts a fresh file
+  sink('info', ['second']);
+  expect(readFileSync(path, 'utf-8')).toContain('second');
+  rmSync(work, { recursive: true, force: true });
+});
+
+test('createFileSink keeps only maxFiles archives', () => {
+  const work = mkdtempSync(join(tmpdir(), 'marvin-log-'));
+  const path = join(work, 'marvin.log');
+  const sink = createFileSink({ path, maxBytes: 1, maxFiles: 3 });
+
+  for (let i = 0; i < 6; i++) sink('info', [`line ${i}`]);
+
+  expect(existsSync(`${path}.1`)).toBe(true);
+  expect(existsSync(`${path}.2`)).toBe(true);
+  expect(existsSync(`${path}.3`)).toBe(true);
+  expect(existsSync(`${path}.4`)).toBe(false);
+  // newest archive holds the most recent rotated line
+  expect(readFileSync(`${path}.1`, 'utf-8')).toContain('line 5');
+  rmSync(work, { recursive: true, force: true });
+});
+
+test('addDefaultOutput tees the existing sink and the file', () => {
+  const work = mkdtempSync(join(tmpdir(), 'marvin-log-'));
+  const path = join(work, 'marvin.log');
+  const captured: unknown[][] = [];
+  const restoreSink = setDefaultOutput((_level, args) => { captured.push(args); });
+  const restoreTee = addDefaultOutput(createFileSink({ path }));
+
+  try {
+    const lg = new Logger({ level: 'info' });
+    lg.info('hello', 'world');
+  } finally {
+    restoreTee();
+    restoreSink();
+  }
+
+  expect(captured).toEqual([['hello', 'world']]);
+  expect(readFileSync(path, 'utf-8')).toContain('hello world');
+  rmSync(work, { recursive: true, force: true });
 });

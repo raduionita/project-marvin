@@ -1,12 +1,12 @@
 import { Tool, ToolMeta } from '../types.js';
 import logger from '../logger.js';
 
-export default class MarvinStateTool extends Tool {
+export default class StateReadTool extends Tool {
   public meta: ToolMeta = {
     type: 'function',
     group: 'marvin',
     function: {
-      name: 'marvin_state',
+      name: 'state_read',
       description: 'Read the current Marvin runtime state.',
       parameters: {
         type: 'object',
@@ -22,7 +22,7 @@ export default class MarvinStateTool extends Tool {
   }
 
   public async call(args: { area?: string }) {
-    logger.debug('[MarvinStateTool.call]', Object.keys(args));
+    logger.debug('[StateReadTool.call]', Object.keys(args || {}));
 
     const agents: Record<string, any> = {};
     const tasks: Record<string, any> = {};
@@ -38,7 +38,9 @@ export default class MarvinStateTool extends Tool {
     for (const [taskId, task] of Object.entries(this.engine.tasks)) {
       tasks[`${task.agent?.id || '?'}/${taskId}`] = {
         enabled: task.enabled,
+        type: task.type,
         schedule: task.schedule,
+        continuous: task.continuous === true,
       };
     }
 
@@ -72,7 +74,7 @@ export default class MarvinStateTool extends Tool {
     const area = args?.area;
     if (area) {
       if (!(area in all)) {
-        return { error: `marvin_state: unknown area "${area}", use agents, tasks, models, channels, skills or settings` };
+        return { error: `state_read: unknown area "${area}", use agents, tasks, models, channels, skills or settings` };
       }
       return { [area]: all[area] };
     }

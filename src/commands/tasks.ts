@@ -4,6 +4,7 @@ import { join } from 'path';
 
 import { Command } from "../types";
 import logger from '../logger.js';
+import * as constants from '../constants.js';
 
 // `marvin tasks [command]` add/list tasks
 export default class TasksCommand extends Command {
@@ -40,7 +41,14 @@ export default class TasksCommand extends Command {
       return;
     }
     for (const [taskId, task] of Object.entries(tasks)) {
-      logger.info(`  - ${taskId} (agent: ${task.agent || this.engine.config.settings.name}, enabled: ${task.enabled}, schedule: ${task.schedule}s, continuous: ${task.continuous ? 'yes' : 'no'})`);
+      const extras = [
+        task.continuous ? 'continuous' : '',
+        task.maxSteps ? `maxSteps: ${task.maxSteps}` : '',
+        task.runTimeoutMs && task.runTimeoutMs !== constants.TASK_RUN_TIMEOUT_MS ? `runTimeout: ${Math.round(task.runTimeoutMs / 1000)}s` : '',
+        task.minContentChars ? `minContent: ${task.minContentChars}` : '',
+      ].filter(Boolean).join(', ');
+
+      logger.info(`  - ${taskId} (agent: ${task.agent || this.engine.config.settings.name}, enabled: ${task.enabled}, schedule: ${task.schedule}s${extras ? `, ${extras}` : ''})`);
     }
   }
 
@@ -99,6 +107,26 @@ export default class TasksCommand extends Command {
       default: false,
     });
 
+    // per-run limits (blank = default)
+    const maxSteps = await number({
+      message: `Max AI steps per run (default ${constants.DEFAULT_MAX_STEPS}):`,
+      default: constants.DEFAULT_MAX_STEPS,
+      min: constants.TASK_MAX_STEPS_MIN,
+      max: constants.TASK_MAX_STEPS_MAX,
+    });
+    const runTimeoutSec = await number({
+      message: `Max run time in seconds (default ${constants.TASK_RUN_TIMEOUT_MS / 1000}):`,
+      default: constants.TASK_RUN_TIMEOUT_MS / 1000,
+      min: constants.TASK_RUN_TIMEOUT_MIN_MS / 1000,
+      max: constants.TASK_RUN_TIMEOUT_MAX_MS / 1000,
+    });
+    const minContentChars = await number({
+      message: 'Skip publishing results shorter than (characters, default 0):',
+      default: 0,
+      min: constants.TASK_MIN_CONTENT_MIN,
+      max: constants.TASK_MIN_CONTENT_MAX,
+    });
+
     logger.log('');
 
     // persist the task prompt to tasks/<taskId>/TASK.md
@@ -111,12 +139,19 @@ export default class TasksCommand extends Command {
 
     // register the task in config (tools come from the agent's tool groups)
     this.engine.config.tasks = this.engine.config.tasks || {};
-    this.engine.config.tasks[taskId] = {
+    const taskConfig: NonNullable<typeof this.engine.config.tasks>[string] = {
       enabled: true,
       agent: taskAgent,
       schedule: taskSchedule,
       continuous,
     };
+
+    // only persist non-default limits, so the config stays readable
+    if (maxSteps && maxSteps !== constants.DEFAULT_MAX_STEPS) taskConfig.maxSteps = maxSteps;
+    if (runTimeoutSec && runTimeoutSec * 1000 !== constants.TASK_RUN_TIMEOUT_MS) taskConfig.runTimeoutMs = runTimeoutSec * 1000;
+    if (minContentChars) taskConfig.minContentChars = minContentChars;
+
+    this.engine.config.tasks[taskId] = taskConfig;
 
     // persist to marvin.json
     this.saveConfig();

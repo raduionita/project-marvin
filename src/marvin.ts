@@ -59,15 +59,27 @@ await (new class Marvin {
     // unhandled rejection from promise
     process.on('unhandledRejection', (reason, promise) => {
       logger.error('[Marvin.loadProcess]', 'unhandledRejection:', promise, 'reason:', reason);
-      // TODO: decide if the rejection should trigger a shutdown
+      this.onFatalError('unhandledRejection');
     });
 
     // uncaught exception
     process.on('uncaughtException', (err) => {
       logger.error('[Marvin.loadProcess]', 'uncaughtException:', err);
-      // TODO: decide if the exception should trigger a shutdown
+      this.onFatalError('uncaughtException');
     });
-  }  
+  }
+
+  // a fatal error in a long-lived daemon must not be swallowed: exit so the
+  // service manager (systemd Restart=always) can start a clean process
+  onFatalError(kind: string) {
+    if (this.engine.config.settings.exitOnError === false) {
+      logger.warn('[Marvin.loadProcess]', `${kind}: exitOnError is disabled, continuing`);
+      return;
+    }
+
+    logger.error('[Marvin.loadProcess]', `${kind}: exiting for a clean restart`);
+    process.exit(1);
+  }
 
   loadConfig(config?: Config | undefined) {
     logger.debug('[Marvin.loadConfig]');
