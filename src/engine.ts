@@ -959,12 +959,6 @@ export default class Engine {
         false,
         task.maxSteps ?? constants.DEFAULT_MAX_STEPS,
         task.runTimeoutMs ?? constants.TASK_RUN_TIMEOUT_MS,
-        {
-          kind: 'task',
-          id: task.id,
-          // where the result will be published, so the model knows its audience
-          outputs: Object.entries(agent.channels).map(([channelId, groupId]) => `${channelId}:${groupId}`),
-        },
       );
       if (result.error) {
         logger.error('[Engine.execTask]', `no result from sendChat for task ${taskId}:`, result.error);

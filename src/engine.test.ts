@@ -6,7 +6,7 @@ import Engine from './engine.js';
 import { Mcp } from './mcp.js';
 import { Logger } from './logger.js';
 import { Chat, Config, Task, Tool, ToolMeta } from './types.js';
-import { Agent, type RunContext } from './agent.js';
+import { Agent } from './agent.js';
 import * as constants from './constants.js';
 import BrowserSystem from './systems/browser.js';
 
@@ -269,9 +269,9 @@ test('execTask reuses a stable chat id only for continuous tasks', async () => {
   });
   engine.agents['marvin'] = agent;
 
-  const calls: Array<[string | undefined, string, boolean | undefined, RunContext | undefined]> = [];
-  agent.sendChat = async (chatId, message, memorize, _maxSteps, _runTimeoutMs, run) => {
-    calls.push([chatId, message, memorize, run]);
+  const calls: Array<[string | undefined, string, boolean | undefined]> = [];
+  agent.sendChat = async (chatId, message, memorize, _maxSteps, _runTimeoutMs) => {
+    calls.push([chatId, message, memorize]);
     return { content: 'ok', steps: 1, usage: 0 };
   };
 
@@ -299,8 +299,8 @@ test('execTask reuses a stable chat id only for continuous tasks', async () => {
   await engine.execTask('stateless');
 
   expect(calls).toEqual([
-    ['task-marvin-cont', 'do it', false, { kind: 'task', id: 'cont', outputs: [] }],
-    [undefined, 'do it', false, { kind: 'task', id: 'stateless', outputs: [] }],
+    ['task-marvin-cont', 'do it', false],
+    [undefined, 'do it', false],
   ]);
 
   clearTimeout(engine.tasks['cont']!.timeout!);

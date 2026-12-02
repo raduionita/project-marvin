@@ -550,7 +550,7 @@ test('packChat leaves a short chat without a system message untouched', () => {
   expect(chat.messages).toEqual([userMsg('hi'), assistantMsg('hello')]);
 });
 
-test('packChat trims the first assistant batch only above the high cap', () => {
+test('packChat trims the active conversation from high down to low', () => {
   const agent = packAgent();
   const chat = chatWith([
     sysMsg(), 
@@ -565,15 +565,39 @@ test('packChat trims the first assistant batch only above the high cap', () => {
 
   agent.packChat(chat);
 
-  // the first batch (a1 + its tool results) is removed, everything else stays
-  expect(chat.messages.length).toBe(30);
+  // trims batches a1..a3, landing below LOW instead of just below HIGH
+  expect(chat.messages.length).toBe(22);
   expect(chat.messages[0]).toEqual(sysMsg());
   expect(chat.messages[1]).toEqual(userMsg('do it'));
-  expect(chat.messages[2]).toEqual(assistantMsg('a2', toolCalls('t2')));
-  expect(chat.messages[3]).toEqual(toolMsg('t2'));
+  expect(chat.messages[2]).toEqual(assistantMsg('a4', toolCalls('t4')));
+  expect(chat.messages[3]).toEqual(toolMsg('t4'));
   expect(chat.messages[chat.messages.length - 1]).toEqual(toolMsg('t8'));
   // assistants inside the active conversation keep their tool calls
-  expect(chat.messages[2]!.tools).toEqual(toolCalls('t2'));
+  expect(chat.messages[2]!.tools).toEqual(toolCalls('t4'));
+});
+
+test('packChat does not trim again while the active conversation stays below the high cap', () => {
+  const agent = packAgent();
+  const chat = chatWith([
+    sysMsg(),
+    userMsg('do it'),
+    ...Array.from({ length: 8 }, (_, b) => [
+      assistantMsg(`a${b + 1}`, toolCalls(`t${b + 1}`)),
+      toolMsg(`t${b + 1}`),
+      toolMsg(`t${b + 1}`),
+      toolMsg(`t${b + 1}`),
+    ]).flat(),
+  ]);
+
+  agent.packChat(chat);
+  expect(chat.messages.length).toBe(22);
+
+  // next step adds one assistant batch (27 total): below HIGH, so nothing is trimmed
+  chat.messages.push(assistantMsg('a9', toolCalls('t9')), toolMsg('t9'), toolMsg('t9'), toolMsg('t9'), toolMsg('t9'));
+  agent.packChat(chat);
+
+  expect(chat.messages.length).toBe(27);
+  expect(chat.messages[2]).toEqual(assistantMsg('a4', toolCalls('t4')));
 });
 
 test('packChat never trims the last assistant batch even above the high cap', () => {
@@ -751,11 +775,11 @@ test('packChat drops old closed turns before trimming the active conversation', 
 
   agent.packChat(chat);
 
-  // evict the closed turn (2), then trim a1's batch (4) -> 30
-  expect(chat.messages.length).toBe(30);
+  // evict the closed turn (2), then trim a1..a3 batches (12) down to LOW -> 22
+  expect(chat.messages.length).toBe(22);
   expect(chat.messages[0]).toEqual(sysMsg());
   expect(chat.messages[1]).toEqual(userMsg('current'));
-  expect(chat.messages[2]).toEqual(assistantMsg('a2', toolCalls('t2')));
+  expect(chat.messages[2]).toEqual(assistantMsg('a4', toolCalls('t4')));
   expect(chat.messages[chat.messages.length - 1]).toEqual(toolMsg('t8'));
 });
 
@@ -1237,9 +1261,13 @@ test('sendChat injects context before the last user message and never persists i
   expect(String(sent.messages[1]!.content)).toContain('[Auto-loaded context, not a user request]');
   expect(String(sent.messages[1]!.content)).toContain('## Context');
   expect(String(sent.messages[1]!.content)).toContain('Date/Time:');
-  expect(String(sent.messages[1]!.content)).toContain('- Run: interactive chat');
-  expect(String(sent.messages[1]!.content)).toContain('- Budget: step 1 of');
+  expect(String(sent.messages[1]!.content)).not.toContain('- Budget:');
   expect(sent.messages[2]).toEqual({ role: 'user', content: 'hello' });
+
+  // the budget trails the transcript, so the prefix above it stays cacheable
+  const budget = sent.messages[sent.messages.length - 1]!;
+  expect(budget.role).toBe('user');
+  expect(String(budget.content)).toContain('- Budget: step 1 of');
 
   // the persisted transcript keeps only the real conversation
   const saved = agent.loadChat('ctx-1');
@@ -1260,32 +1288,12 @@ test('sendChat keeps the stable context but advances the budget across tool-loop
 
   expect(model.chats.length).toBe(2);
 
-  // drop the per-step budget: everything else must be identical (cacheable prefix)
-  const stable = (content: unknown) => String(content).split('\n').filter((line) => !line.includes('- Budget:')).join('\n');
-  expect(stable(model.chats[0]!.messages[1]!.content)).toBe(stable(model.chats[1]!.messages[1]!.content));
-  expect(String(model.chats[0]!.messages[1]!.content)).toContain('- Budget: step 1 of');
-  expect(String(model.chats[1]!.messages[1]!.content)).toContain('- Budget: step 2 of');
+  // the budget is the only trailing change: the prefix before it must be identical
+  const prefix = model.chats[0]!.messages.slice(0, -1);
+  expect(model.chats[1]!.messages.slice(0, prefix.length)).toEqual(prefix);
+  expect(String(model.chats[0]!.messages.at(-1)!.content)).toContain('- Budget: step 1 of');
+  expect(String(model.chats[1]!.messages.at(-1)!.content)).toContain('- Budget: step 2 of');
   expect(model.chats[1]!.messages[2]).toEqual({ role: 'user', content: 'hello' });
-  rmSync(engine.work, { recursive: true, force: true });
-});
-
-test('sendChat reports the task run and its output targets in the context', async () => {
-  const engine = buildTestEngine();
-  const agent = engine.agents['marvin']!;
-  engine.config.settings.memory = false;
-  const model = new CapturingModel(engine, [stopReply('done')]);
-  agent.model = model;
-
-  await agent.sendChat('ctx-task', 'write the daily', false, 5, 120_000, {
-    kind: 'task',
-    id: 'daily',
-    outputs: ['slack:C_NEWS'],
-  });
-
-  const context = String(model.chats[0]!.messages[1]!.content);
-  expect(context).toContain('- Run: scheduled task "daily" -> publishes to slack:C_NEWS');
-  expect(context).toContain('- Budget: step 1 of 5');
-  expect(context).toContain('m left');
   rmSync(engine.work, { recursive: true, force: true });
 });
 
@@ -1361,6 +1369,9 @@ test('sendChat auto-memorizes from the real conversation', async () => {
   expect(fork.messages.some((m) => m.role === 'user' && m.content === 'hello')).toBe(true);
   expect(fork.messages.some((m) => m.role === 'assistant' && m.content === 'done')).toBe(true);
   expect(String(fork.messages[fork.messages.length - 1]!.content)).toContain('Summarize anything worth remembering');
+  // the fork keeps the main tool list (cacheable prefix) and forces the single call
+  expect(fork.tools).toEqual(model.chats[0]!.tools);
+  expect(fork.call).toBe('remember');
   const entries = JSON.parse(readFileSync(memoriesFile(engine, 'marvin'), 'utf-8'));
   expect(entries[0].note).toBe('liked tea');
   rmSync(engine.work, { recursive: true, force: true });

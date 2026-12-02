@@ -8,13 +8,6 @@ import * as constants from './constants.js';
 import { loadMemory } from './memory.js';
 import { truncate, splitToolName, readError } from './helpers/index.js';
 
-// what started this run: an interactive chat, or a scheduled task with output targets
-export type RunContext = {
-  kind: 'chat' | 'task';
-  id?: string;
-  outputs?: string[];
-};
-
 // agent: an identity (system prompt) + a model + output channels. runs the AI loop (sendChat)
 export class Agent {
   public id: string = '';
@@ -78,14 +71,11 @@ export class Agent {
     } as Chat;
   }
 
-  // transient context: date/time, run kind and memory notes, injected per turn, never persisted
-  private buildContext(run: RunContext): string {
+  // transient context: date/time and memory notes, injected per turn, never persisted
+  private buildContext(): string {
     const lines = [
       '## Context',
       `- Date/Time: ${new Date().toUTCString()}`,
-      run.kind === 'task' ? 
-      `- Run: scheduled task "${run.id}" -> ${run.outputs?.length ? `publishes to ${run.outputs.join(', ')}` : 'no output channel configured'}` : 
-      '- Run: interactive chat',
     ];
 
     if (this.engine.config.settings.memory || this.memory) {
@@ -99,10 +89,11 @@ export class Agent {
     return `[Auto-loaded context, not a user request]\n\n${lines.join('\n')}`;
   }
 
-  // per-step budget so the model can wrap up before the step/time cap truncates the answer
-  private withBudget(context: string, step: number, maxSteps: number, deadline: number): string {
+  // per-step budget so the model can wrap up before the step/time cap truncates the answer;
+  // kept as a trailing message so the preceding prompt prefix stays cacheable
+  private budgetLine(step: number, maxSteps: number, deadline: number): string {
     const left = deadline > 0 ? `, ~${Math.max(0, Math.ceil((deadline - Date.now()) / 60000))}m left` : '';
-    return `${context}\n- Budget: step ${step} of ${maxSteps}${left}`;
+    return `[Auto-loaded context, not a user request]\n\n- Budget: step ${step} of ${maxSteps}${left}`;
   }
 
   // insert the context block before the last user message so earlier turns stay cacheable
@@ -175,20 +166,24 @@ export class Agent {
       }
     }
 
-    // stage 2b: trim the active turn's oldest assistant batches, never the last one
-    while (total > constants.MAX_CHAT_MESSAGES_HIGH) {
-      const firstAssistant = active.findIndex((m) => m.role === 'assistant');
-      if (firstAssistant === -1) break;
+    // stage 2b: trim the active turn's oldest assistant batches, never the last one.
+    // gated on HIGH and trimmed down to LOW so a saturated loop doesn't shrink on
+    // every step (which would invalidate the prompt cache each time)
+    if (total > constants.MAX_CHAT_MESSAGES_HIGH) {
+      while (total > constants.MAX_CHAT_MESSAGES) {
+        const firstAssistant = active.findIndex((m) => m.role === 'assistant');
+        if (firstAssistant === -1) break;
 
-      // the batch runs until the next assistant message (exclusive)
-      let batchEnd = firstAssistant + 1;
-      while (batchEnd < active.length && active[batchEnd]!.role !== 'assistant') batchEnd++;
+        // the batch runs until the next assistant message (exclusive)
+        let batchEnd = firstAssistant + 1;
+        while (batchEnd < active.length && active[batchEnd]!.role !== 'assistant') batchEnd++;
 
-      // keep at least the last assistant batch
-      if (!active.slice(batchEnd).some((m) => m.role === 'assistant')) break;
+        // keep at least the last assistant batch
+        if (!active.slice(batchEnd).some((m) => m.role === 'assistant')) break;
 
-      total -= batchEnd - firstAssistant;
-      active = [...active.slice(0, firstAssistant), ...active.slice(batchEnd)];
+        total -= batchEnd - firstAssistant;
+        active = [...active.slice(0, firstAssistant), ...active.slice(batchEnd)];
+      }
     }
 
     chat.messages = [...(system ? [system] : []), ...closed.flat(), ...active];
@@ -254,7 +249,7 @@ export class Agent {
   }
 
   // exec chat // agent loop
-  async sendChat(chatId: string | undefined, message: string, memorize = true, maxSteps = constants.DEFAULT_MAX_STEPS, runTimeoutMs = 0, run: RunContext = { kind: 'chat' }) : Promise<Result> {
+  async sendChat(chatId: string | undefined, message: string, memorize = true, maxSteps = constants.DEFAULT_MAX_STEPS, runTimeoutMs = 0) : Promise<Result> {
     try {
       logger.info('[Agent.sendChat]', `chatId=${chatId} agent=${this.id}, message=${message.slice(0, 32)}`);
 
@@ -264,8 +259,8 @@ export class Agent {
       // load task input as user message
       chat.messages.push({ role: 'user', content: message.trim() });
 
-      // snapshot the stable part once (date, run, memory); the step budget is added per call
-      const context = this.buildContext(run);
+      // snapshot the stable part once (date, memory); the step budget is added per call
+      const context = this.buildContext();
 
       // AI loop: call model, execute tool calls, repeat until done
       let reply: Reply | undefined;
@@ -289,8 +284,12 @@ export class Agent {
         // keep the chat history bounded (system message + last N messages)
         this.packChat(chat);
 
-        // core AI call: inject the context before the last user message; the transcript stays clean
-        const messages = this.injectContext(chat.messages, this.withBudget(context, steps, maxSteps, deadline));
+        // core AI call: inject the context before the last user message; the transcript stays clean.
+        // the step budget trails everything, so only it changes from one step to the next.
+        const messages: Message[] = [
+          ...this.injectContext(chat.messages, context),
+          { role: 'user', content: this.budgetLine(steps, maxSteps, deadline) },
+        ];
         reply = await this.model.sendChat({ ...chat, messages });
         // count usage
         usage += reply.usage.completion + reply.usage.prompt;
@@ -363,14 +362,15 @@ export class Agent {
         return false;
       }
 
-      // fork the chat: full history for context, but only the forced tool exposed
+      // fork the chat: full history and the same tool list (so the prompt prefix stays
+      // cacheable); tool_choice below still forces the single tool
       const fork: Chat = {
         ...chat,
         messages: [
           ...chat.messages,
           { role: 'user', content: 'Summarize anything worth remembering from this conversation in one short note via the remember tool. If nothing is worth remembering, do not call any tool.' },
         ],
-        tools: [instance.meta],
+        tools: chat.tools ?? [instance.meta],
         call: tool,
       };
 
