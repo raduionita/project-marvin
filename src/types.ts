@@ -217,6 +217,8 @@ export interface Task {
 export interface Chat {
   // used for cache retrieval, restore chat state and continue
   id: string;
+  // title-descriptor of the chat, controlled by the LLM, written to describe what was talked about
+  title: string;
   // thinking is enabled or disabled
   thinking: boolean;
   // messages is the chat history

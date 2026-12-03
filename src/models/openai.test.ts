@@ -82,7 +82,7 @@ function jsonResponse(body: any, status = 200): Response {
 }
 
 function mockChat(): Chat {
-  return { id: 'test-chat', thinking: false, messages: [{ role: 'user', content: 'hi' }], call: 'auto' };
+  return { id: 'test-chat', title: '', thinking: false, messages: [{ role: 'user', content: 'hi' }], call: 'auto' };
 }
 
 function okBody() {

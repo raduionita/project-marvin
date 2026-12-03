@@ -189,7 +189,7 @@ Tasks are stateless by default: every run starts from a clean chat. Set `"contin
 
 `schedule` is in seconds (`3600` = hourly); the engine converts it to milliseconds, clamps values below 1s, and falls back to the 1h default for missing or invalid values.
 
-Long-term memory (the `remember` tool, `~/.marvin/agents/<agent>/memories.json`) is separate from task continuity. It is injected into a transient user context block on every turn, never into the persisted system prompt, so the prompt prefix stays cacheable. Scheduled task runs do not auto-memorize; an agent can call `remember` explicitly when a task produces a durable fact.
+Long-term memory (the `memory_remember` tool, `~/.marvin/agents/<agent>/memories.json`) is separate from task continuity. It is injected into a transient user context block on every turn, never into the persisted system prompt, so the prompt prefix stays cacheable. Scheduled task runs do not auto-memorize; an agent can call `memory_remember` explicitly when a task produces a durable fact.
 
 Each task can also bound a run: `maxSteps` (1-100, default 20), `runTimeoutMs` (60s-1h, default 30min) and `minContentChars` (default 0). A task result is only delivered when the run completed, produced non-empty content, and reached `minContentChars` — partial (step/time-limited) or empty results are logged and never published.
 

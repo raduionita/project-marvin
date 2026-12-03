@@ -8,7 +8,7 @@ export default class RememberTool extends Tool {
     type: 'function',
     group: 'memory',
     function: {
-      name: 'remember',
+      name: 'memory_remember',
       description: 'Save a short note to this agent\'s long-term memory. Memories are auto-injected into future chats.',
       parameters: {
         type: 'object',
@@ -26,12 +26,11 @@ export default class RememberTool extends Tool {
   public async call(args: { content?: string }, agent?: Agent): Promise<{ [key: string]: any }> {
     logger.debug('[RememberTool.call]', Object.keys(args || {}));
 
-    // memories are per-agent: use the calling agent, or the orchestrator when
-    // the tool is invoked outside of an agent (e.g. `marvin tools remember ...`)
+    // memories are per-agent: use the calling agent, or the orchestrator when the tool is invoked outside of an agent
     const agentId = agent?.id || this.engine.config.settings.name;
 
     if (args?.content === undefined || args.content.trim() === '') {
-      return { error: 'memory: no content provided for remember' };
+      return { error: 'memory: no content provided for memory_remember' };
     }
     return saveMemory(this.engine, agentId, args.content);
   }

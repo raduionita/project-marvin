@@ -6,7 +6,7 @@ import * as constants from './constants.js';
 import { safeJoin } from './helpers/index.js';
 
 // memory storage helpers: per-agent notes in <work>/agents/<agent-id>/memories.json.
-// Used by the remember tool and by the agent to build the system-prompt summary.
+// Used by the memory_remember tool and by the agent to build the system-prompt summary.
 
 export interface MemoryEntry {
   timestamp: number;
@@ -47,7 +47,7 @@ export function saveMemory(engine: Engine, agentId: string, note: string): { pat
   }
   const trimmed = note.trim();
   if (!trimmed) {
-    return { error: 'memory: no content provided for remember' };
+    return { error: 'memory: no content provided for memory_remember' };
   }
   mkdirSync(dirname(file) || join(engine.work, constants.AGENTS_FOLDER, sanitizeId(agentId)), { recursive: true });
   const entries = readEntries(file);

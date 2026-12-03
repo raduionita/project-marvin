@@ -4,7 +4,7 @@ import { join } from 'path';
 import { tmpdir } from 'os';
 import Engine from '../engine.js';
 import { Agent } from '../agent.js';
-import RememberTool from './remember.js';
+import RememberTool from './memory_remember.js';
 import { safeJoin } from '../helpers/index.js';
 
 function mockEngine(): { engine: Engine; home: string } {
@@ -26,15 +26,15 @@ function readJson(home: string, agentId: string): { timestamp: number; note: str
   return JSON.parse(readFileSync(safeJoin(home, 'agents', agentId, 'memories.json')!, 'utf-8'));
 }
 
-test('remember tool metadata', () => {
+test('memory_remember tool metadata', () => {
   const { engine } = mockEngine();
   const tool = new RememberTool(engine);
-  expect(tool.meta.function.name).toBe('remember');
+  expect(tool.meta.function.name).toBe('memory_remember');
   expect(tool.meta.function.parameters.required).toContain('content');
   cleanup(engine.work);
 });
 
-test('remember saves a note with a timestamp', async () => {
+test('memory_remember saves a note with a timestamp', async () => {
   const { engine, home } = mockEngine();
   const tool = new RememberTool(engine);
   const agent = mockAgent(engine);
@@ -52,7 +52,7 @@ test('remember saves a note with a timestamp', async () => {
   cleanup(home);
 });
 
-test('remember scopes notes to the calling agent', async () => {
+test('memory_remember scopes notes to the calling agent', async () => {
   const { engine, home } = mockEngine();
   const tool = new RememberTool(engine);
   const alice = new Agent(engine, { id: 'alice' });
@@ -65,7 +65,7 @@ test('remember scopes notes to the calling agent', async () => {
   cleanup(home);
 });
 
-test('remember keeps only the last 10 notes', async () => {
+test('memory_remember keeps only the last 10 notes', async () => {
   const { engine, home } = mockEngine();
   const tool = new RememberTool(engine);
   const agent = mockAgent(engine);
@@ -81,7 +81,7 @@ test('remember keeps only the last 10 notes', async () => {
   cleanup(home);
 });
 
-test('remember without an agent context falls back to the orchestrator', async () => {
+test('memory_remember without an agent context falls back to the orchestrator', async () => {
   const { engine, home } = mockEngine();
   const tool = new RememberTool(engine);
 
@@ -91,12 +91,12 @@ test('remember without an agent context falls back to the orchestrator', async (
   cleanup(home);
 });
 
-test('remember requires content', async () => {
+test('memory_remember requires content', async () => {
   const { engine, home } = mockEngine();
   const tool = new RememberTool(engine);
   const agent = mockAgent(engine);
 
-  expect((await tool.call({}, agent)).error).toBe('memory: no content provided for remember');
-  expect((await tool.call({ content: '  ' }, agent)).error).toBe('memory: no content provided for remember');
+  expect((await tool.call({}, agent)).error).toBe('memory: no content provided for memory_remember');
+  expect((await tool.call({ content: '  ' }, agent)).error).toBe('memory: no content provided for memory_remember');
   cleanup(home);
 });

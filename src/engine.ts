@@ -13,12 +13,6 @@ import { listSkills, loadSkill } from "./skills/index.js";
 import { listModels } from "./models/index.js";
 import type BrowserSystem from "./systems/browser.js";
 
-// stable chat id for a continuous task; the agent id is part of it, so
-// switching the task's agent starts a fresh conversation
-export function taskChatId(agentId: string, taskId: string): string {
-  return `task-${agentId}-${taskId}`;
-}
-
 export default class Engine {
   public state: 'none' | 'load' | 'exec' | 'drop' = 'none';
 
@@ -868,7 +862,7 @@ export default class Engine {
     const keep = new Set<string>();
     for (const task of Object.values(this.tasks)) {
       if (task.enabled && task.continuous && task.agent) {
-        keep.add(taskChatId(task.agent.id, task.id));
+        keep.add(`task-${task.agent.id}-${task.id}`);
       }
     }
 
@@ -968,7 +962,7 @@ export default class Engine {
 
       // continuous tasks keep their conversation across runs; stateless tasks
       // (default) start from a clean chat and never write one to disk.
-      const chatId = task.continuous ? taskChatId(agent.id, taskId) : undefined;
+      const chatId = task.continuous ? `task-${agent.id}-${taskId}` : undefined;
 
       // ! set task input as user message to LLM
       const result = await agent.sendChat(

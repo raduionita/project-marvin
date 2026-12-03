@@ -6,9 +6,9 @@ import { join } from 'path';
 
 import Engine from '../engine.js';
 import { Config } from '../types.js';
-import ApiSystem from './api.js';
+import HttpSystem from './http.js';
 
-// grab a free loopback port, then release it for the api system
+// grab a free loopback port, then release it for the http system
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = createServer();
@@ -22,7 +22,7 @@ function freePort(): Promise<number> {
 
 function buildEngine(overrides: { apiToken?: string; state?: Engine['state'] } = {}): Engine {
   const engine = new Engine();
-  engine.work = mkdtempSync(join(tmpdir(), 'marvin-api-'));
+  engine.work = mkdtempSync(join(tmpdir(), 'marvin-http-'));
   engine.state = overrides.state ?? 'exec';
   engine.config = {
     settings: {
@@ -45,7 +45,7 @@ async function withServer<T>(
   engine: Engine,
   fn: (port: number, base: string) => Promise<T>,
 ): Promise<T> {
-  const system = new ApiSystem(engine);
+  const system = new HttpSystem(engine);
   await system.load();
   const port = (engine.config.settings.port as number);
   try {
@@ -56,7 +56,7 @@ async function withServer<T>(
   }
 }
 
-test('api _health is public', async () => {
+test('http _health is public', async () => {
   const engine = buildEngine();
   engine.config.settings.port = await freePort();
 
@@ -67,7 +67,7 @@ test('api _health is public', async () => {
   });
 });
 
-test('api rejects requests when the token is the default changeme', async () => {
+test('http rejects requests when the token is the default changeme', async () => {
   const engine = buildEngine({ apiToken: 'changeme' });
   engine.config.settings.port = await freePort();
 
@@ -80,7 +80,7 @@ test('api rejects requests when the token is the default changeme', async () => 
   });
 });
 
-test('api rejects requests without a valid token', async () => {
+test('http rejects requests without a valid token', async () => {
   const engine = buildEngine();
   engine.config.settings.port = await freePort();
 
@@ -95,7 +95,7 @@ test('api rejects requests without a valid token', async () => {
   });
 });
 
-test('api accepts the bearer token and the query token', async () => {
+test('http accepts the bearer token and the query token', async () => {
   const engine = buildEngine({ state: 'exec' });
   engine.config.settings.port = await freePort();
 
@@ -112,7 +112,7 @@ test('api accepts the bearer token and the query token', async () => {
   });
 });
 
-test('api reload calls execReload', async () => {
+test('http reload calls execReload', async () => {
   const engine = buildEngine();
   engine.config.settings.port = await freePort();
 
@@ -129,7 +129,7 @@ test('api reload calls execReload', async () => {
   });
 });
 
-test('api chat requires a message', async () => {
+test('http chat requires a message', async () => {
   const engine = buildEngine();
   engine.config.settings.port = await freePort();
 
@@ -144,7 +144,7 @@ test('api chat requires a message', async () => {
   });
 });
 
-test('api chat returns 404 for an unknown agent', async () => {
+test('http chat returns 404 for an unknown agent', async () => {
   const engine = buildEngine();
   engine.config.settings.port = await freePort();
 
@@ -158,7 +158,7 @@ test('api chat returns 404 for an unknown agent', async () => {
   });
 });
 
-test('api chat runs the agent and returns its result', async () => {
+test('http chat runs the agent and returns its result', async () => {
   const engine = buildEngine();
   engine.config.settings.port = await freePort();
 
@@ -188,7 +188,7 @@ test('api chat runs the agent and returns its result', async () => {
   });
 });
 
-test('api chat reports an agent error as 500', async () => {
+test('http chat reports an agent error as 500', async () => {
   const engine = buildEngine();
   engine.config.settings.port = await freePort();
 
@@ -209,7 +209,7 @@ test('api chat reports an agent error as 500', async () => {
   });
 });
 
-test('api returns 400 for an unknown command', async () => {
+test('http returns 400 for an unknown command', async () => {
   const engine = buildEngine();
   engine.config.settings.port = await freePort();
 

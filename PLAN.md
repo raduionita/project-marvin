@@ -96,7 +96,7 @@ Status legend: `[x]` done · `[~]` partial · `[ ]` open · `[-]` cancelled / su
 ## Phase 12 — Packaging & ops (good-to-have)
 - [ ] **Working compiled binary** — fix `bin/marvin.js` export, switch dynamic `import(... .ts)` (`marvin.ts:153`, `slack.ts:347`) to `.js`, verify `bun build --compile`.
 - [ ] **Docker + systemd** — minimal `Dockerfile` and a working `marvin.service` install/verify flow.
-- [ ] **Health endpoint metrics** — enrich existing `/_health` in `src/systems/api.ts` with uptime, task counts, and last error per task.
+- [ ] **Health endpoint metrics** — enrich existing `/_health` in `src/systems/http.ts` with uptime, task counts, and last error per task.
 
 ---
 

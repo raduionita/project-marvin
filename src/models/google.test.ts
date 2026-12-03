@@ -17,6 +17,7 @@ function mockModel(config: { [key: string]: any } = {}): GoogleModel {
 function mockChat(): Chat {
   return {
     id: 'test-chat',
+    title: '',
     thinking: false,
     messages: [
       { role: 'system', content: 'You are helpful.' },

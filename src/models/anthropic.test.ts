@@ -17,6 +17,7 @@ function mockModel(config: { [key: string]: any } = {}): AnthropicModel {
 function mockChat(): Chat {
   return {
     id: 'test-chat',
+    title: '',
     thinking: false,
     messages: [{ role: 'user', content: 'hi' }],
     call: 'auto',

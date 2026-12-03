@@ -81,7 +81,7 @@ export class Agent {
     if (this.engine.config.settings.memory || this.memory) {
       const memory = loadMemory(this.engine, this.id);
       if (memory) {
-        lines.push('', '## Memory', memory, '', 'Use the `remember` tool to save durable facts.');
+        lines.push('', '## Memory', memory, '', 'Use the `memory_remember` tool to save durable facts.');
         logger.debug('[Agent.buildContext]', 'memory:', memory);
       }
     }
@@ -326,8 +326,8 @@ export class Agent {
       // save chat to cache
       this.saveChat(chatId, chat);
 
-      // auto-memorize: summarize this chat via remember (persistent chats only)
-      if (memorize && chatId) await this.sendTool(chat, 'remember');
+      // auto-memorize: summarize this chat via memory_remember (persistent chats only)
+      if (memorize && chatId) await this.sendTool(chat, 'memory_remember');
 
       logger.debug('[Agent.sendChat]', `chatId=${chatId} agent=${this.id}, reply=${reply?.message?.content?.slice(0, 32)}`);
       return { content: (reply?.message?.content || '').trim(), steps: steps, usage: usage, truncated: truncated };
@@ -337,7 +337,7 @@ export class Agent {
     } 
   }
 
-  // force one tool call (remember) on a forked chat, so the saved transcript is never polluted
+  // force one tool call (memory_remember) on a forked chat, so the saved transcript is never polluted
   async sendTool(chat: Chat, tool: string) : Promise<boolean> {
     logger.debug('[Agent.sendTool]', `chatId=${chat.id} agent=${this.id} tool=${tool}`);
 
@@ -358,7 +358,7 @@ export class Agent {
         ...chat,
         messages: [
           ...chat.messages,
-          { role: 'user', content: 'Summarize anything worth remembering from this conversation in one short note via the remember tool. If nothing is worth remembering, do not call any tool.' },
+          { role: 'user', content: 'Summarize anything worth remembering from this conversation in one short note via the memory_remember tool. If nothing is worth remembering, do not call any tool.' },
         ],
         tools: chat.tools ?? [instance.meta],
         call: tool,

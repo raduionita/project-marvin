@@ -15,7 +15,7 @@ function mockEngine(): Engine {
 test('saveMemory rejects empty notes', () => {
   const engine = mockEngine();
   const result = saveMemory(engine, 'a', '  ');
-  expect('error' in result && result.error).toBe('memory: no content provided for remember');
+  expect('error' in result && result.error).toBe('memory: no content provided for memory_remember');
   rmSync(engine.work, { recursive: true, force: true });
 });
 

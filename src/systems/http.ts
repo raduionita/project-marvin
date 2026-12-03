@@ -5,13 +5,13 @@ import * as constants from '../constants.js';
 import ServeCommand from '../commands/serve.js';
 import logger from '../logger.js';
 
-export default class ApiSystem extends System {
+export default class HttpSystem extends System {
   private port: number = 7331;
   private host: string = '127.0.0.1';
   private server: http.Server | undefined;
 
   public async load(): Promise<void> {
-    logger.debug('[ApiSystem.load]');
+    logger.debug('[HttpSystem.load]');
 
     this.port = this.engine.config.settings.port || 7331;
     this.host = this.engine.config.settings.host || '127.0.0.1';
@@ -38,7 +38,7 @@ export default class ApiSystem extends System {
         return;
       }
 
-      logger.debug('[ApiSystem.load]', `command: ${command}`);
+      logger.debug('[HttpSystem.load]', `command: ${command}`);
 
       try {
         switch (command) {
@@ -66,32 +66,32 @@ export default class ApiSystem extends System {
   }
 
   public drop(): Promise<void> {
-    logger.debug('[ApiSystem.drop]');
+    logger.debug('[HttpSystem.drop]');
 
     return new Promise<void>((resolve) => {
       if (this.server) {
         this.server.close((error?: Error|undefined) => {
           if (error) {
-            logger.error('[ApiSystem.drop]', 'error:', error);
+            logger.error('[HttpSystem.drop]', 'error:', error);
           } else {
-            logger.debug('[ApiSystem.drop]', 'closed');
+            logger.debug('[HttpSystem.drop]', 'closed');
           }
           resolve();
         });
         this.server = undefined;
       } else {
-        logger.debug('[ApiSystem.drop]', 'already closed');
+        logger.debug('[HttpSystem.drop]', 'already closed');
         resolve();
       }
     });
   }
 
   private async listen() {
-    logger.debug('[ApiSystem.listen]', `binding API server on ${this.host}:${this.port}`);
+    logger.debug('[HttpSystem.listen]', `binding API server on ${this.host}:${this.port}`);
 
     return new Promise<void>((resolve) => {
       this.server!.listen(this.port, this.host, () => {
-        logger.debug('[ApiSystem.listen]', `API server listening on ${this.host}:${this.port}`);
+        logger.debug('[HttpSystem.listen]', `API server listening on ${this.host}:${this.port}`);
         resolve();
       });
     });
@@ -112,25 +112,25 @@ export default class ApiSystem extends System {
   }
 
   private handleNoAuth(res: http.ServerResponse) {
-    logger.debug('[ApiSystem.handleNoAuth]');
+    logger.debug('[HttpSystem.handleNoAuth]');
 
     res.writeHead(401, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: false, error: 'Unauthorized' }));
   }
 
   private async handleError(err: Error) {
-    logger.error('[ApiSystem.load]', 'error:', err);
+    logger.error('[HttpSystem.load]', 'error:', err);
   }
 
   private async handleHealth(req: http.IncomingMessage, res: http.ServerResponse) {
-    logger.debug('[ApiSystem.handleHealth]');
+    logger.debug('[HttpSystem.handleHealth]');
 
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: true, data: {} }));
   }
 
   private async handleStatus(req: http.IncomingMessage, res: http.ServerResponse) {
-    logger.debug('[ApiSystem.handleStatus]');
+    logger.debug('[HttpSystem.handleStatus]');
 
     // TODO: add more info: models, channels, agents, tools
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -138,14 +138,14 @@ export default class ApiSystem extends System {
   }
 
   private async handleReload(req: http.IncomingMessage, res: http.ServerResponse) {
-    logger.debug('[ApiSystem.handleReload]');
+    logger.debug('[HttpSystem.handleReload]');
     await this.engine.execReload();
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: true, data: {} }));
   }
 
   private async handleChat(req: http.IncomingMessage, res: http.ServerResponse) {
-    logger.debug('[ApiSystem.handleChat]', 'body:', req.url);
+    logger.debug('[HttpSystem.handleChat]', 'body:', req.url);
     
     try {
       // read body as JSON
@@ -199,14 +199,14 @@ export default class ApiSystem extends System {
         },
       }));
     } catch (err) {
-      logger.error('[ApiSystem.handleChat]', 'error:', err);
+      logger.error('[HttpSystem.handleChat]', 'error:', err);
       res.writeHead(500, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: false, error: (err as Error).message }));
     }
   }
 
   private async handleUnknown(req: http.IncomingMessage, res: http.ServerResponse) {
-    logger.debug('[ApiSystem.handleUnknown]');
+    logger.debug('[HttpSystem.handleUnknown]');
 
     res.writeHead(400, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: false, error: 'Unknown command' }));

@@ -5,7 +5,7 @@ import { join } from 'path';
 import { Channel, ChannelMeta, Config, Model, Chat, Reply, Message, Tool, ToolMeta } from './types.js';
 import { Agent } from './agent.js';
 import EndChatTool from './tools/end_chat.js';
-import RememberTool from './tools/remember.js';
+import RememberTool from './tools/memory_remember.js';
 import GetDateTool from './tools/get_date.js';
 import ReadFileTool from './tools/read_file.js';
 import WebSearchTool from './tools/web_search.js';
@@ -173,7 +173,7 @@ function buildTestEngine(opts?: {
 }
 
 function chatWith(messages: Chat['messages']): Chat {
-  return { id: 'c', thinking: false, messages, call: 'auto', updated: Date.now() };
+  return { id: 'c', title: '', thinking: false, messages, call: 'auto', updated: Date.now() };
 }
 
 // ==================== sendChat (AI loop) tests ====================
@@ -1108,14 +1108,14 @@ class CapturingModel extends QueueModel {
 
 function rememberReply(content: string): Reply {
   return {
-    id: 'reply-remember',
+    id: 'reply-memory_remember',
     stop: false,
     finish: 'tool_calls',
     usage: { completion: 5, prompt: 10 },
     message: {
       role: 'assistant',
       content: '',
-      tools: [{ id: 'r1', name: 'remember', arguments: { content } }],
+      tools: [{ id: 'r1', name: 'memory_remember', arguments: { content } }],
     },
   } as Reply;
 }
@@ -1144,17 +1144,17 @@ function memoriesFile(engine: Engine, agentId: string): string {
   return join(engine.work, 'agents', agentId, 'memories.json');
 }
 
-test('sendTool executes a forced remember call and saves memory without polluting the chat', async () => {
+test('sendTool executes a forced memory_remember call and saves memory without polluting the chat', async () => {
   const engine = buildTestEngine();
   const agent = engine.agents['marvin']!;
-  engine.tools['remember'] = new RememberTool(engine);
-  agent.tools['remember'] = engine.tools['remember']!;
+  engine.tools['memory_remember'] = new RememberTool(engine);
+  agent.tools['memory_remember'] = engine.tools['memory_remember']!;
   engine.config.settings.memory = true;
   (engine.models['mock.model'] as MockModel).setReply(rememberReply('likes cats'));
 
   const chat = agent.loadChat('mem-1');
   const before = chat.messages.length;
-  const ok = await agent.sendTool(chat, 'remember');
+  const ok = await agent.sendTool(chat, 'memory_remember');
 
   expect(ok).toBe(true);
   const entries = JSON.parse(readFileSync(memoriesFile(engine, 'marvin'), 'utf-8'));
@@ -1166,16 +1166,16 @@ test('sendTool executes a forced remember call and saves memory without pollutin
   rmSync(engine.work, { recursive: true, force: true });
 });
 
-test('sendTool returns false when the model makes no remember call', async () => {
+test('sendTool returns false when the model makes no memory_remember call', async () => {
   const engine = buildTestEngine();
   const agent = engine.agents['marvin']!;
-  engine.tools['remember'] = new RememberTool(engine);
-  agent.tools['remember'] = engine.tools['remember']!;
+  engine.tools['memory_remember'] = new RememberTool(engine);
+  agent.tools['memory_remember'] = engine.tools['memory_remember']!;
   engine.config.settings.memory = true;
   (engine.models['mock.model'] as MockModel).setReply(stopReply('nothing to save'));
 
   const chat = agent.loadChat('mem-2');
-  const ok = await agent.sendTool(chat, 'remember');
+  const ok = await agent.sendTool(chat, 'memory_remember');
 
   expect(ok).toBe(false);
   expect(existsSync(memoriesFile(engine, 'marvin'))).toBe(false);
@@ -1185,11 +1185,11 @@ test('sendTool returns false when the model makes no remember call', async () =>
 test('sendTool returns false when memory is disabled', async () => {
   const engine = buildTestEngine();
   const agent = engine.agents['marvin']!;
-  engine.tools['remember'] = new RememberTool(engine);
-  agent.tools['remember'] = engine.tools['remember']!;
+  engine.tools['memory_remember'] = new RememberTool(engine);
+  agent.tools['memory_remember'] = engine.tools['memory_remember']!;
 
   const chat = agent.loadChat('mem-3');
-  const ok = await agent.sendTool(chat, 'remember');
+  const ok = await agent.sendTool(chat, 'memory_remember');
 
   expect(ok).toBe(false);
   expect((engine.models['mock.model'] as MockModel).callCount).toBe(0);
@@ -1197,13 +1197,13 @@ test('sendTool returns false when memory is disabled', async () => {
   rmSync(engine.work, { recursive: true, force: true });
 });
 
-test('sendTool returns false when the remember tool is not installed', async () => {
+test('sendTool returns false when the memory_remember tool is not installed', async () => {
   const engine = buildTestEngine();
   const agent = engine.agents['marvin']!;
   engine.config.settings.memory = true;
 
   const chat = agent.loadChat('mem-4');
-  const ok = await agent.sendTool(chat, 'remember');
+  const ok = await agent.sendTool(chat, 'memory_remember');
 
   expect(ok).toBe(false);
   expect((engine.models['mock.model'] as MockModel).callCount).toBe(0);
@@ -1213,8 +1213,8 @@ test('sendTool returns false when the remember tool is not installed', async () 
 test('sendChat auto-memorizes when memory is enabled', async () => {
   const engine = buildTestEngine();
   const agent = engine.agents['marvin']!;
-  engine.tools['remember'] = new RememberTool(engine);
-  agent.tools['remember'] = engine.tools['remember']!;
+  engine.tools['memory_remember'] = new RememberTool(engine);
+  agent.tools['memory_remember'] = engine.tools['memory_remember']!;
   engine.config.settings.memory = true;
   const queue = new QueueModel(engine, [stopReply('done'), rememberReply('user likes tea')]);
   agent.model = queue;
@@ -1233,8 +1233,8 @@ test('sendChat auto-memorizes when memory is enabled', async () => {
 test('sendChat skips auto-memorize when memory is disabled', async () => {
   const engine = buildTestEngine();
   const agent = engine.agents['marvin']!;
-  engine.tools['remember'] = new RememberTool(engine);
-  agent.tools['remember'] = engine.tools['remember']!;
+  engine.tools['memory_remember'] = new RememberTool(engine);
+  agent.tools['memory_remember'] = engine.tools['memory_remember']!;
   engine.config.settings.memory = false;
   agent.memory = false;
   (engine.models['mock.model'] as MockModel).setReply(stopReply('done'));
@@ -1324,8 +1324,8 @@ test('sendChat includes memory notes in the transient context only', async () =>
 test('sendChat does not auto-memorize a stateless chat', async () => {
   const engine = buildTestEngine();
   const agent = engine.agents['marvin']!;
-  engine.tools['remember'] = new RememberTool(engine);
-  agent.tools['remember'] = engine.tools['remember']!;
+  engine.tools['memory_remember'] = new RememberTool(engine);
+  agent.tools['memory_remember'] = engine.tools['memory_remember']!;
   engine.config.settings.memory = true;
   const queue = new QueueModel(engine, [stopReply('done'), rememberReply('should not save')]);
   agent.model = queue;
@@ -1340,8 +1340,8 @@ test('sendChat does not auto-memorize a stateless chat', async () => {
 test('sendChat skips auto-memorize when memorize is false', async () => {
   const engine = buildTestEngine();
   const agent = engine.agents['marvin']!;
-  engine.tools['remember'] = new RememberTool(engine);
-  agent.tools['remember'] = engine.tools['remember']!;
+  engine.tools['memory_remember'] = new RememberTool(engine);
+  agent.tools['memory_remember'] = engine.tools['memory_remember']!;
   engine.config.settings.memory = true;
   const queue = new QueueModel(engine, [stopReply('done'), rememberReply('should not save')]);
   agent.model = queue;
@@ -1356,8 +1356,8 @@ test('sendChat skips auto-memorize when memorize is false', async () => {
 test('sendChat auto-memorizes from the real conversation', async () => {
   const engine = buildTestEngine();
   const agent = engine.agents['marvin']!;
-  engine.tools['remember'] = new RememberTool(engine);
-  agent.tools['remember'] = engine.tools['remember']!;
+  engine.tools['memory_remember'] = new RememberTool(engine);
+  agent.tools['memory_remember'] = engine.tools['memory_remember']!;
   engine.config.settings.memory = true;
   const model = new CapturingModel(engine, [stopReply('done'), rememberReply('liked tea')]);
   agent.model = model;
@@ -1371,7 +1371,7 @@ test('sendChat auto-memorizes from the real conversation', async () => {
   expect(String(fork.messages[fork.messages.length - 1]!.content)).toContain('Summarize anything worth remembering');
   // the fork keeps the main tool list (cacheable prefix) and forces the single call
   expect(fork.tools).toEqual(model.chats[0]!.tools);
-  expect(fork.call).toBe('remember');
+  expect(fork.call).toBe('memory_remember');
   const entries = JSON.parse(readFileSync(memoriesFile(engine, 'marvin'), 'utf-8'));
   expect(entries[0].note).toBe('liked tea');
   rmSync(engine.work, { recursive: true, force: true });
