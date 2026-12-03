@@ -1,25 +1,16 @@
-import { spawn, type ChildProcess } from 'child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'fs';
-import { tmpdir } from 'os';
+import { existsSync, statSync } from 'fs';
 import { delimiter, join } from 'path';
 
-import { connect, launch } from 'puppeteer-core';
+import puppeteer from 'puppeteer-core';
+import { addExtra } from 'puppeteer-extra';
+import StealthPlugin from 'puppeteer-extra-plugin-stealth';
 import type { Browser, HTTPRequest, Page } from 'puppeteer-core';
 
 import { System } from '../types.js';
 import * as constants from '../constants.js';
-import { delay } from '../helpers/index.js';
 import logger from '../logger.js';
 
-type BrowserMode = 'none' | 'obscura' | 'chrome';
-
-export interface ReadyInfo {
-  host: string;
-  port: number;
-  websocketPath: string;
-}
-
-const CHROME_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.7727.56 Safari/537.36';
+type BrowserMode = 'none' | 'chromium';
 
 const CHROME_ARGS = [
   // for docker/ci/root env, chrome won't start sandbox w/o these
@@ -47,49 +38,10 @@ const CHROME_ARGS = [
   '--mute-audio',
 ];
 
-// obscura serve ... flags. `--port 0` lets the OS pick a free port and
-// `--ready-file` tells us the actual endpoint. `--workers 1` is required by
-// obscura when using --port 0. The SSRF guard is left enabled on purpose:
-// browsing loopback/RFC1918/link-local addresses is not allowed.
-export function buildServeArgs(readyFile: string, stealth: boolean): string[] {
-  return [
-    'serve',
-    '--host', '127.0.0.1',
-    '--port', '0',
-    '--ready-file', readyFile,
-    '--workers', '1',
-    ...(stealth ? ['--stealth'] : []),
-  ];
-}
-
-export function parseReadyFile(raw: string): ReadyInfo {
-  const data = JSON.parse(raw) as {
-    host?: unknown;
-    port?: unknown;
-    websocket_path?: unknown;
-  };
-
-  if (typeof data.host !== 'string' || !data.host) {
-    throw new Error('obscura ready file: missing host');
-  }
-  if (typeof data.port !== 'number' || !Number.isInteger(data.port) || data.port <= 0) {
-    throw new Error('obscura ready file: invalid port');
-  }
-
-  let websocketPath = typeof data.websocket_path === 'string' && data.websocket_path
-    ? data.websocket_path
-    : '/devtools/browser';
-  if (!websocketPath.startsWith('/')) websocketPath = `/${websocketPath}`;
-
-  return { host: data.host, port: data.port, websocketPath };
-}
-
-export function readyFileToWs(info: ReadyInfo): string {
-  const host = info.host.includes(':') && !info.host.startsWith('[')
-    ? `[${info.host}]`
-    : info.host;
-  return `ws://${host}:${info.port}${info.websocketPath}`;
-}
+// puppeteer-extra patches puppeteer-core with the stealth plugin; register it
+// once at module scope so every launch uses the patched runtime
+const stealthPuppeteer = addExtra(puppeteer);
+stealthPuppeteer.use(StealthPlugin());
 
 function isFile(path: string): boolean {
   try {
@@ -122,20 +74,6 @@ function which(name: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform):
     }
   }
   return undefined;
-}
-
-// Obscura always lives inside Marvin's install dir, managed by install.sh.
-// There is no env override: the app decides where its browser lives.
-export function resolveObscura(
-  root: string,
-  platform: NodeJS.Platform = process.platform,
-): string {
-  const bin = platform === 'win32' ? 'obscura.exe' : 'obscura';
-  const candidate = join(root, 'vendor', 'obscura', bin);
-
-  if (isFile(candidate)) return candidate;
-
-  throw new Error('obscura binary not found (run install.sh)');
 }
 
 export function resolveChrome(
@@ -187,210 +125,45 @@ export function resolveChrome(
     if (isFile(candidate)) return candidate;
   }
 
-  throw new Error('chrome binary not found (set CHROME_PATH or install Chrome)');
+  throw new Error('chrome binary not found (set CHROME_PATH or install Chrome/Chromium)');
 }
 
 export default class BrowserSystem extends System {
   private browser: Browser | undefined;
   private mode: BrowserMode = 'none';
-  private child: ChildProcess | undefined;
-  private readyDir: string | undefined;
-  private readyFile: string | undefined;
-  private stderrTail: string[] = [];
-  private startupError: string | undefined;
 
   public async load(): Promise<void> {
     logger.debug('[BrowserSystem.load]');
 
-    // obscura: spawn a child, wait for its ready file, then connect over cdp
     try {
-      await this.startObscura();
-      this.mode = 'obscura';
-      return;
-    } catch (err) {
-      logger.warn('[BrowserSystem.load]', 'obscura unavailable:', err);
-      await this.stopObscura();
-      this.mode = 'none';
-    }
+      const executable = resolveChrome(undefined, process.env, process.platform);
+      logger.debug('[BrowserSystem.load]', `launching ${executable}`);
 
-    // chrome fallback: the old headless chrome path, without stealth
-    try {
-      await this.startChrome();
-      this.mode = 'chrome';
-      return;
-    } catch (err) {
-      logger.warn('[BrowserSystem.load]', 'chrome fallback unavailable; web tools disabled:', err);
-      this.mode = 'none';
-    }
-  }
-
-  private async startObscura(): Promise<void> {
-    const executable = resolveObscura(this.engine.root);
-
-    this.readyDir = mkdtempSync(join(tmpdir(), 'marvin-obscura-'));
-    this.readyFile = join(this.readyDir, 'ready.json');
-    this.stderrTail = [];
-    this.startupError = undefined;
-
-    const args = buildServeArgs(this.readyFile, true);
-    logger.debug('[BrowserSystem.startObscura]', `spawning ${executable}`);
-
-    this.child = spawn(executable, args, {
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-
-    // spawn failures (ENOENT/EACCES/...) are emitted asynchronously; without a
-    // listener Node would crash instead of falling back to Chrome
-    this.child.once('error', (err) => {
-      this.startupError = err.message;
-    });
-
-    this.child.stdout?.on('data', (chunk: Buffer) => {
-      const line = chunk.toString().trim();
-      if (line) logger.debug('[BrowserSystem.obscura]', line);
-    });
-    this.child.stderr?.on('data', (chunk: Buffer) => {
-      const line = chunk.toString();
-      this.stderrTail.push(line);
-      if (this.stderrTail.length > 20) this.stderrTail.shift();
-      const trimmed = line.trim();
-      if (trimmed) logger.debug('[BrowserSystem.obscura]', trimmed);
-    });
-
-    const info = await this.waitForReady();
-    const endpoint = readyFileToWs(info);
-    this.browser = await this.connectWithRetry(endpoint);
-
-    logger.info(`obscura connected at ${endpoint}`);
-  }
-
-  private async waitForReady(): Promise<ReadyInfo> {
-    const started = Date.now();
-
-    while (Date.now() - started < constants.BROWSER_START_TIMEOUT_MS) {
-      if (this.startupError) {
-        throw new Error(`obscura failed to start: ${this.startupError}`);
-      }
-
-      // a process killed by a signal has exitCode === null and signalCode set
-      const child = this.child;
-      if (child) {
-        if (child.exitCode !== null && child.exitCode !== undefined) {
-          throw new Error(`obscura exited with ${child.exitCode}: ${this.stderrTail.join('')}`);
-        }
-        if (child.signalCode) {
-          throw new Error(`obscura was killed by ${child.signalCode}: ${this.stderrTail.join('')}`);
-        }
-      }
-
-      if (this.readyFile && existsSync(this.readyFile)) {
-        try {
-          return parseReadyFile(readFileSync(this.readyFile, 'utf8'));
-        } catch {
-          // the ready file may still be settling; retry
-        }
-      }
-
-      await delay(constants.BROWSER_READY_POLL_MS);
-    }
-
-    throw new Error(`obscura did not become ready: ${this.stderrTail.join('')}`);
-  }
-
-  private async connectWithRetry(endpoint: string): Promise<Browser> {
-    let lastError: unknown;
-
-    for (let attempt = 0; attempt < constants.BROWSER_CONNECT_RETRIES; attempt++) {
-      try {
-        return await withTimeout(
-          connect({ browserWSEndpoint: endpoint }),
-          constants.BROWSER_CONNECT_TIMEOUT_MS,
-          `cdp connect timed out after ${constants.BROWSER_CONNECT_TIMEOUT_MS}ms`,
-        );
-      } catch (err) {
-        lastError = err;
-        await delay(constants.BROWSER_CONNECT_RETRY_MS);
-      }
-    }
-
-    throw lastError;
-  }
-
-  private async startChrome(): Promise<void> {
-    const executable = resolveChrome(undefined, process.env, process.platform);
-
-    this.browser = await launch({
-      executablePath: executable,
-      headless: true,
-      args: CHROME_ARGS,
-      defaultViewport: { width: 800, height: 600 },
-    });
-
-    logger.warn('[BrowserSystem.load]', `using chrome fallback at ${executable} (no stealth)`);
-  }
-
-  private async stopObscura(): Promise<void> {
-    try {
-      this.browser?.disconnect();
-    } catch (err) {
-      logger.warn('[BrowserSystem.drop]', 'disconnect failed:', err);
-    }
-    this.browser = undefined;
-
-    const child = this.child;
-    this.child = undefined;
-
-    if (child && child.exitCode === null && child.signalCode === null) {
-      try {
-        child.kill('SIGTERM');
-      } catch (err) {
-        logger.warn('[BrowserSystem.drop]', 'obscura sigterm failed:', err);
-      }
-
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(() => {
-          try {
-            child.kill('SIGKILL');
-          } catch (err) {
-            logger.warn('[BrowserSystem.drop]', 'obscura sigkill failed:', err);
-          }
-          resolve();
-        }, constants.BROWSER_KILL_TIMEOUT_MS);
-
-        child.once('exit', () => {
-          clearTimeout(timer);
-          resolve();
-        });
-
-        if (child.exitCode !== null || child.signalCode !== null) {
-          clearTimeout(timer);
-          resolve();
-        }
+      this.browser = await stealthPuppeteer.launch({
+        executablePath: executable,
+        headless: true,
+        args: CHROME_ARGS,
+        defaultViewport: { width: 800, height: 600 },
+        timeout: constants.BROWSER_LAUNCH_TIMEOUT_MS,
       });
-    }
+      this.mode = 'chromium';
 
-    if (this.readyDir) {
-      try {
-        rmSync(this.readyDir, { recursive: true, force: true });
-      } catch (err) {
-        logger.warn('[BrowserSystem.drop]', 'failed to remove ready dir:', err);
-      }
+      logger.info(`chromium started at ${executable} (stealth)`);
+    } catch (err) {
+      logger.warn('[BrowserSystem.load]', 'browser unavailable; web tools disabled:', err);
+      this.browser = undefined;
+      this.mode = 'none';
     }
-
-    this.readyDir = undefined;
-    this.readyFile = undefined;
-    this.stderrTail = [];
-    this.startupError = undefined;
   }
 
-  private async closeChrome(): Promise<void> {
+  private async closeBrowser(): Promise<void> {
     if (!this.browser) return;
 
     try {
       await this.browser.close();
-      logger.debug('[BrowserSystem.drop]', 'chrome closed');
+      logger.debug('[BrowserSystem.drop]', 'browser closed');
     } catch (err) {
-      logger.warn('[BrowserSystem.drop]', 'chrome close failed:', err);
+      logger.warn('[BrowserSystem.drop]', 'browser close failed:', err);
     }
     this.browser = undefined;
   }
@@ -398,10 +171,8 @@ export default class BrowserSystem extends System {
   public async drop(): Promise<void> {
     logger.debug('[BrowserSystem.drop]');
 
-    if (this.mode === 'obscura') {
-      await this.stopObscura();
-    } else if (this.mode === 'chrome') {
-      await this.closeChrome();
+    if (this.mode === 'chromium') {
+      await this.closeBrowser();
     } else {
       logger.debug('[BrowserSystem.drop]', 'already closed');
     }
@@ -413,7 +184,7 @@ export default class BrowserSystem extends System {
     return this.mode;
   }
 
-  // health check used by execMonitor; a live cdp connection answers version()
+  // health check used by execMonitor; a live CDP connection answers version()
   public async ping(): Promise<boolean> {
     if (!this.browser) return false;
 
@@ -434,7 +205,7 @@ export default class BrowserSystem extends System {
     logger.debug('[BrowserSystem.newPage]');
 
     if (!this.browser) {
-      throw new Error('[BrowserSystem.newPage] ERROR - browser unavailable (obscura/chrome not loaded)');
+      throw new Error('[BrowserSystem.newPage] ERROR - browser unavailable (chromium not loaded)');
     }
 
     const page = await withTimeout(
@@ -446,15 +217,6 @@ export default class BrowserSystem extends System {
     await page.setViewport({ width: 800, height: 600 });
     await page.setExtraHTTPHeaders({ 'Accept-Language': 'en-US,en;q=0.9' });
     await page.setBypassCSP(true);
-
-    // obscura manages its own chrome/145 profile and userAgentData; overriding
-    // the user agent would make those values inconsistent
-    if (this.mode === 'chrome') {
-      await page.setUserAgent(CHROME_UA);
-    }
-
-    // Note: do not call setJavaScriptEnabled(). Obscura v0.2.6 does not
-    // implement Emulation.setScriptExecutionDisabled; JS is enabled by default.
 
     if (!onRequest) {
       onRequest = (request: HTTPRequest) => {

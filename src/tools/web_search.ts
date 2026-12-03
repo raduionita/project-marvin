@@ -128,7 +128,7 @@ export default class WebSearchTool extends Tool {
       await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 5_000 });
 
       // after the html/doc is loaded, duck requests d.js that contains the search results.
-      // obscura may not expose the response body over CDP, so fall back to the
+      // the response body may not be available over CDP, so fall back to the
       // rendered DOM instead of reporting "no results".
       let text: string;
       try {
@@ -246,8 +246,8 @@ export default class WebSearchTool extends Tool {
       if (!vqd) throw new Error('no images found on the page');
 
       // i.js is an XHR endpoint returning raw JSON - fetch it from the page
-      // context (page.addScriptTag is not part of obscura's documented surface).
-      // the in-page race bounds a stalled request; navigation timeouts do not apply.
+      // context; the in-page race bounds a stalled request, since navigation
+      // timeouts do not apply.
       text = await page.evaluate(
         (url: string, timeout: number) => Promise.race([
           fetch(url).then((response) => response.text()),

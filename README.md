@@ -6,7 +6,7 @@
 
 ## Prerequisites & Dependencies
 
-Marvin requires **Bun**, **Node.js**, and a browser backend for web search and browser automation. **Obscura** is the default backend; **Google Chrome / Chromium** is an optional fallback. The release installer (`install.sh`) downloads Obscura automatically.
+Marvin requires **Bun**, **Node.js**, and a local **Chromium** or **Google Chrome** installation for web search and browser automation. Marvin drives the system browser with `puppeteer-core` and the `puppeteer-extra` stealth plugin; no browser is bundled or downloaded by the app. The release installer (`install.sh`) uses an existing browser or attempts a best-effort package install.
 
 ### 1. macOS
 
@@ -20,16 +20,11 @@ Marvin requires **Bun**, **Node.js**, and a browser backend for web search and b
    ```bash
    brew install node
    ```
-3. **Install a browser backend:**
-   - **Obscura (recommended):** `install.sh` downloads the pinned `obscura-<arch>-macos-stealth.tar.gz` build into `vendor/obscura/`. For a local dev checkout, download the same archive from the [Obscura releases](https://github.com/h4ckf0r0day/obscura/releases), extract both `obscura` and `obscura-worker` into `vendor/obscura/`, then clear the macOS quarantine flag:
-     ```bash
-     mkdir -p vendor/obscura
-     tar -xzf obscura-*-macos-stealth.tar.gz -C vendor/obscura
-     chmod +x vendor/obscura/obscura vendor/obscura/obscura-worker
-     xattr -d com.apple.quarantine vendor/obscura/obscura
-     xattr -d com.apple.quarantine vendor/obscura/obscura-worker
-     ```
-   - **Chrome fallback (optional):** `brew install --cask google-chrome`. Marvin only uses it when Obscura cannot start.
+3. **Install Chromium or Google Chrome:**
+   ```bash
+   brew install --cask chromium
+   # or: brew install --cask google-chrome
+   ```
 
 ---
 
@@ -41,24 +36,18 @@ Marvin requires **Bun**, **Node.js**, and a browser backend for web search and b
    # ensure bun is in your PATH:
    export PATH="$HOME/.bun/bin:$PATH"
    ```
-2. **Install Node.js & system build tools:**
+2. **Install Node.js:**
    ```bash
    sudo apt update
    sudo apt install -y nodejs npm curl wget git
    ```
-3. **Install a browser backend:**
-   - **Obscura (recommended):** requires glibc 2.35+ (Ubuntu 22.04 or newer). `install.sh` downloads the pinned `obscura-<arch>-linux-stealth.tar.gz` build into `vendor/obscura/`. For a local dev checkout, download the same archive from the [Obscura releases](https://github.com/h4ckf0r0day/obscura/releases), then extract it:
-     ```bash
-     mkdir -p vendor/obscura
-     tar -xzf obscura-*-linux-stealth.tar.gz -C vendor/obscura
-     chmod +x vendor/obscura/obscura vendor/obscura/obscura-worker
-     ```
-   - **Chrome fallback (optional):**
-     ```bash
-     sudo apt install -y chromium-browser \
-       libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libgbm1 \
-       libasound2 libpangocairo-1.0-0 libxss1 libxcomposite1 libxdamage1 libxrandr2
-     ```
+3. **Install Chromium:**
+   ```bash
+   sudo apt install -y chromium
+   # if your distro only ships the transitional package:
+   sudo apt install -y chromium-browser
+   ```
+   Package managers pull the required runtime libraries automatically. On RHEL/Fedora use `sudo dnf install -y chromium`; on Arch use `sudo pacman -S chromium`.
 
 ---
 
@@ -78,17 +67,18 @@ If running natively on Windows PowerShell:
    winget install OpenJS.NodeJS
    # or download from https://nodejs.org
    ```
-3. **Install a browser backend:**
-   - **Chrome fallback (recommended on native Windows):** install Google Chrome. Marvin uses it when Obscura is not available.
-   - **Obscura:** download `obscura-x86_64-windows-stealth.zip` from the [Obscura releases](https://github.com/h4ckf0r0day/obscura/releases) and extract it into `vendor/obscura/` inside Marvin's install directory (the `install.sh` helper is bash-only).
+3. **Install Google Chrome or Chromium** from their official sites.
 
 ### Browser behavior
 
-The browser starts automatically in Obscura stealth mode; no configuration is required. Obscura always lives inside Marvin's install directory at `vendor/obscura/obscura` (`.exe` on Windows); there is no environment override. Chrome is used as a non-stealth fallback, resolved from `CHROME_PATH`, `PUPPETEER_EXECUTABLE_PATH`, well-known install paths, or `PATH`. Release archives omit `vendor/`, so self-updates copy the existing `vendor/` tree from the backup instead of deleting the downloaded browser.
+The browser starts automatically; no configuration is required. Marvin resolves a browser in this order:
 
-If Obscura fails to start, Marvin warns and retries with Chrome. If neither is available it warns again and keeps running with the web tools disabled.
+1. `CHROME_PATH`
+2. `PUPPETEER_EXECUTABLE_PATH`
+3. `google-chrome`, `google-chrome-stable`, `chromium`, `chromium-browser`, or `chrome` on `PATH`
+4. well-known install locations (macOS app bundles, Linux `/usr/bin`, Windows Program Files)
 
-Obscura's SSRF guard stays enabled: loopback, private (RFC1918) and link-local addresses are not browsable. The engine monitor health-checks the browser and reloads it (Obscura, then Chrome) if it dies. Old `settings.browser` keys in `marvin.json` are ignored.
+If no browser is found, Marvin warns and keeps running with the web tools disabled. The engine monitor health-checks the running browser and relaunches it if it dies. Old `settings.browser` keys in `marvin.json` are ignored. `web_fetch` independently refuses loopback, private (RFC1918), and link-local addresses.
 
 ---
 
@@ -213,7 +203,7 @@ Engine notices (startup, reload, post-update restart, update availability) are a
 
 ### Operations
 
-`serve` writes to the console and to `~/.marvin/logs/marvin.log`, rotating at 5MB and keeping 7 archives (`settings.logFile: false` keeps console/journal only). Daemon console/journal lines carry a UTC ISO timestamp, e.g. `[2026-12-03T15:42:43.660Z] [WRN] [BrowserSystem.load] ...`; interactive CLI commands stay un-timestamped. Fatal `uncaughtException` / `unhandledRejection` exit with code 1 so systemd restarts the daemon (`Restart=always`); set `settings.exitOnError: false` to keep running instead. The systemd unit sends stdout/stderr to the journal, while `marvin logs` reads the rotated file.
+`serve` writes to the console and to `~/.marvin/logs/marvin.log`, rotating at 5MB and keeping 7 archives (`settings.logFile: false` keeps console/journal only). If the systemd unit already redirects stdout/stderr into `marvin.log` (`StandardOutput=append:...`), `serve` skips its own file sink so lines are not written twice; run `marvin enable` to refresh an old unit to the current journal-based one. Daemon console/journal lines carry a UTC ISO timestamp, e.g. `[2026-12-03T15:42:43.660Z] [WRN] [BrowserSystem.load] ...`; interactive CLI commands stay un-timestamped. Fatal `uncaughtException` / `unhandledRejection` exit with code 1 so systemd restarts the daemon (`Restart=always`); set `settings.exitOnError: false` to keep running instead. The systemd unit sends stdout/stderr to the journal, while `marvin logs` reads the rotated file.
 
 ---
 

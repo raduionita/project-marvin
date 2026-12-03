@@ -943,7 +943,7 @@ export default class Engine {
       }
     }
 
-    // check browser system: a crashed obscura/chrome process leaves a stale
+    // check browser system: a crashed chromium process leaves a stale
     // cdp connection, so ping it and rebuild the whole system when dead
     const browser = this.systems['browser'] as BrowserSystem | undefined;
     if (browser) {

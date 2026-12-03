@@ -205,11 +205,11 @@ test('execMonitor reloads only the mcp that fails its ping', async () => {
 class DeadBrowser extends BrowserSystem {
   public dropped = false;
 
-  constructor(engine: Engine, private readonly state: 'none' | 'obscura' | 'chrome') {
+  constructor(engine: Engine, private readonly state: 'none' | 'chromium') {
     super(engine);
   }
 
-  public override get browserMode(): 'none' | 'obscura' | 'chrome' {
+  public override get browserMode(): 'none' | 'chromium' {
     return this.state;
   }
 
@@ -223,11 +223,11 @@ class DeadBrowser extends BrowserSystem {
 }
 
 class AliveBrowser extends BrowserSystem {
-  constructor(engine: Engine, private readonly state: 'none' | 'obscura' | 'chrome') {
+  constructor(engine: Engine, private readonly state: 'none' | 'chromium') {
     super(engine);
   }
 
-  public override get browserMode(): 'none' | 'obscura' | 'chrome' {
+  public override get browserMode(): 'none' | 'chromium' {
     return this.state;
   }
 
@@ -392,7 +392,7 @@ test('execMonitor drops and reloads a browser whose ping fails', async () => {
     timeout: null,
   };
 
-  const browser = new DeadBrowser(engine, 'obscura');
+  const browser = new DeadBrowser(engine, 'chromium');
   engine.systems['browser'] = browser;
 
   const reloaded: string[] = [];
@@ -422,7 +422,7 @@ test('execMonitor leaves a healthy browser loaded', async () => {
     timeout: null,
   };
 
-  const browser = new AliveBrowser(engine, 'chrome');
+  const browser = new AliveBrowser(engine, 'chromium');
   engine.systems['browser'] = browser;
 
   const reloaded: string[] = [];

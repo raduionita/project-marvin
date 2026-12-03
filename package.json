@@ -39,6 +39,8 @@
     "dotenv": "^17.4.2",
     "fast-xml-parser": "^5.11.1",
     "puppeteer-core": "^25.3.0",
+    "puppeteer-extra": "^3.3.6",
+    "puppeteer-extra-plugin-stealth": "^2.11.2",
     "turndown": "^7.2.4",
     "undici-real": "npm:undici@^7.29.0"
   },

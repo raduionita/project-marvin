@@ -155,9 +155,6 @@ test('apply script stops the service, swaps atomically, and rolls back', () => {
   expect(script).toContain('systemctl --user stop marvin');
   expect(script).toContain('mv "$ROOT" "$BACKUP"');
   expect(script).toContain('tar -xzf "$ARCHIVE" -C "$ROOT" --strip-components=1');
-  // vendor/ (obscura) is not in the release archive and must survive updates
-  expect(script).toContain('cp -a "$BACKUP/vendor/." "$ROOT/vendor/"');
-  expect(script.indexOf('cp -a "$BACKUP/vendor/."') < script.indexOf('"$BUN" install --frozen-lockfile')).toBe(true);
   expect(script).toContain('"$BUN" install --frozen-lockfile');
   expect(script).toContain('http://127.0.0.1:$PORT/_health');
   expect(script).toContain('rm -rf "$BACKUP" "$ARCHIVE"');

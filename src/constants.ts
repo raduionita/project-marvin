@@ -72,21 +72,12 @@ export const LOG_MAX_BYTES = 5 * 1024 * 1024;
 export const LOG_MAX_FILES = 7;
 export const MONITOR_TASK_MS = 60 * 60 * 1000;
 
-// browser system: wait for obscura serve to write its ready file
-export const BROWSER_START_TIMEOUT_MS = 15 * 1000;
-// browser system: ready-file poll interval
-export const BROWSER_READY_POLL_MS = 100;
-// browser system: cdp connection attempts after the ready file appears
-export const BROWSER_CONNECT_RETRIES = 3;
-export const BROWSER_CONNECT_RETRY_MS = 250;
-// browser system: timeout for a single cdp connect attempt
-export const BROWSER_CONNECT_TIMEOUT_MS = 10 * 1000;
+// browser system: upper bound for launching the system Chromium
+export const BROWSER_LAUNCH_TIMEOUT_MS = 30 * 1000;
 // browser system: timeout for creating a page over an existing cdp connection
 export const BROWSER_PAGE_TIMEOUT_MS = 10 * 1000;
 // browser system: timeout for the health-check ping
 export const BROWSER_PING_TIMEOUT_MS = 5 * 1000;
-// browser system: grace period before SIGKILL on shutdown
-export const BROWSER_KILL_TIMEOUT_MS = 2 * 1000;
 // web search: timeout for the in-page fetch that loads images/news payloads
 export const BROWSER_SEARCH_FETCH_TIMEOUT_MS = 5 * 1000;
 

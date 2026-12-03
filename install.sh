@@ -96,32 +96,10 @@ if [ -n "$RELEASE_JSON" ] && echo "$RELEASE_JSON" | grep -q '"tarball_url"'; the
   fi
 
   info "  Extracting archive..."
-  # release archives omit vendor/ (Obscura is downloaded below), so keep the
-  # existing browser binaries if the download below cannot replace them
-  VENDOR_BACKUP=""
-  if [ -d "$INSTALL_DIR/vendor" ]; then
-    VENDOR_BACKUP=$(mktemp -d /tmp/marvin-vendor-XXXXXXX)
-    if ! cp -a "$INSTALL_DIR/vendor/." "$VENDOR_BACKUP/"; then
-      warn "  Could not back up $INSTALL_DIR/vendor; continuing without it"
-      rm -rf "$VENDOR_BACKUP"
-      VENDOR_BACKUP=""
-    fi
-  fi
-
   rm -rf "$INSTALL_DIR"
   mkdir -p "$INSTALL_DIR"
   tar -xzf "$TMPFILE" -C "$INSTALL_DIR" --strip-components=1
   rm -f "$TMPFILE"
-
-  if [ -n "$VENDOR_BACKUP" ]; then
-    if [ ! -d "$INSTALL_DIR/vendor" ]; then
-      mkdir -p "$INSTALL_DIR/vendor"
-      if ! cp -a "$VENDOR_BACKUP/." "$INSTALL_DIR/vendor/"; then
-        warn "  Could not restore the previous vendor/ directory"
-      fi
-    fi
-    rm -rf "$VENDOR_BACKUP"
-  fi
   info "  Archive extracted to $INSTALL_DIR"
 else
   error "No release found. This script requires a published release."
@@ -137,29 +115,10 @@ else
 fi
 info "  Dependencies installed."
 
-# ── Step 4: Install Obscura (primary browser) ───────────────────────────────
-# Obscura is a small Rust headless browser with a CDP endpoint, so Puppeteer
-# can drive it like Chrome. It is vendored under $INSTALL_DIR so uninstall.sh
-# removes it together with the app. If the download fails we keep going and
-# let BrowserSystem fall back to a locally installed Chrome.
-OBSCURA_VERSION="${OBSCURA_VERSION:-0.2.6}"
-OBSCURA_VERSION="${OBSCURA_VERSION#v}"
-OBSCURA_VENDOR_DIR="$INSTALL_DIR/vendor/obscura"
-
-# Pinned SHA256 of the v0.2.6 -stealth archives. Obscura is resolved only from
-# $OBSCURA_VENDOR_DIR, so verifying the archive guarantees the stealth build
-# (the -stealth filename alone is not proof once the file is on disk).
-obscura_checksum() {
-  local arch="$1" os="$2" version="$3"
-  [ "$version" = "0.2.6" ] || return 1
-  case "${arch}-${os}" in
-    aarch64-linux)  printf '%s\n' '403b4c8e3bcf777748a870fbb32c9281e997a6c30c5f8377c17305287fc3811f' ;;
-    aarch64-macos)  printf '%s\n' '01a29bb9eb3a7eda89c036db187bbdd9a01b76d3d8e4860117c00fc881ac40bf' ;;
-    x86_64-linux)   printf '%s\n' 'ac8057374ec1b5cabb78ea2d08b2ed890d21d156a42b1ac23357fd049edc08c5' ;;
-    x86_64-macos)   printf '%s\n' '23ececed3162e337f4cce97eb3c69611b253fc32f383753bee40f817a1220953' ;;
-    *) return 1 ;;
-  esac
-}
+# ── Step 4: Ensure Chromium is available ────────────────────────────────────
+# Marvin drives a locally installed Chromium/Chrome through puppeteer-core and
+# puppeteer-extra's stealth plugin. Nothing is vendored: the installer uses an
+# existing browser or does a best-effort OS package install.
 
 find_chrome() {
   for candidate in google-chrome google-chrome-stable chromium chromium-browser chrome; do
@@ -179,111 +138,67 @@ find_chrome() {
   return 1
 }
 
-install_obscura() {
-  local os arch url tmpfile actual expected glibc
-
-  if ! printf '%s' "$OBSCURA_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-    warn "  Invalid OBSCURA_VERSION (expected X.Y.Z): $OBSCURA_VERSION"
-    return 1
+# non-interactive sudo only: install.sh is commonly piped from curl, so it must
+# never block waiting for a password prompt
+run_as_root() {
+  if [ "$(id -u)" -eq 0 ]; then
+    "$@"
+    return $?
   fi
-
-  case "$(uname -s)" in
-    Darwin) os="macos" ;;
-    Linux)  os="linux" ;;
-    *)      warn "  Unsupported OS for Obscura: $(uname -s)"; return 1 ;;
-  esac
-
-  case "$(uname -m)" in
-    arm64|aarch64) arch="aarch64" ;;
-    x86_64|amd64)  arch="x86_64" ;;
-    *)             warn "  Unsupported architecture for Obscura: $(uname -m)"; return 1 ;;
-  esac
-
-  # obscura needs glibc >= 2.35 on linux; fail before downloading ~70 MB
-  if [ "$os" = "linux" ]; then
-    glibc="$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $2}' || true)"
-    if [ -z "$glibc" ]; then
-      glibc="$(ldd --version 2>/dev/null | head -n1 | grep -oE '[0-9]+\.[0-9]+$' || true)"
-    fi
-    if [ -z "$glibc" ]; then
-      warn "  Could not detect glibc; Obscura needs glibc >= 2.35"
-      return 1
-    fi
-    if ! awk -v have="$glibc" 'BEGIN { exit !(have >= 2.35) }'; then
-      warn "  Obscura needs glibc >= 2.35 (found $glibc)"
-      return 1
-    fi
+  if command -v sudo &>/dev/null && sudo -n true &>/dev/null; then
+    sudo -n "$@"
+    return $?
   fi
-
-  url="https://github.com/h4ckf0r0day/obscura/releases/download/v${OBSCURA_VERSION}/obscura-${arch}-${os}-stealth.tar.gz"
-  info "  Downloading Obscura v${OBSCURA_VERSION} (${arch}-${os}, stealth)..."
-
-  # verify by default; OBSCURA_SHA256 is only an escape hatch for a new build
-  expected="${OBSCURA_SHA256:-$(obscura_checksum "$arch" "$os" "$OBSCURA_VERSION" || true)}"
-  if [ -z "$expected" ]; then
-    warn "  No known SHA256 for ${arch}-${os} v${OBSCURA_VERSION}; set OBSCURA_SHA256 or use Chrome"
-    return 1
-  fi
-
-  mkdir -p "$OBSCURA_VENDOR_DIR" || return 1
-  tmpfile="$(mktemp "${TMPDIR:-/tmp}/obscura-XXXXXX")" || return 1
-
-  if [ "$CURLORWGET" = "curl" ]; then
-    curl -fsSL "$url" -o "$tmpfile" || { warn "  Obscura download failed: $url"; rm -f "$tmpfile"; return 1; }
-  else
-    wget -q "$url" -O "$tmpfile" || { warn "  Obscura download failed: $url"; rm -f "$tmpfile"; return 1; }
-  fi
-
-  if command -v sha256sum &>/dev/null; then
-    actual="$(sha256sum "$tmpfile" | awk '{print $1}')"
-  elif command -v shasum &>/dev/null; then
-    actual="$(shasum -a 256 "$tmpfile" | awk '{print $1}')"
-  else
-    warn "  Cannot verify checksum (sha256sum/shasum missing); refusing to install Obscura"
-    rm -f "$tmpfile"
-    return 1
-  fi
-  if [ "$actual" != "$expected" ]; then
-    warn "  Obscura checksum mismatch (expected $expected, got $actual)"
-    rm -f "$tmpfile"
-    return 1
-  fi
-
-  tar -xzf "$tmpfile" -C "$OBSCURA_VENDOR_DIR" || { warn "  Obscura archive extraction failed"; rm -f "$tmpfile"; return 1; }
-  rm -f "$tmpfile"
-
-  for bin in obscura obscura-worker; do
-    if [ ! -f "$OBSCURA_VENDOR_DIR/$bin" ]; then
-      warn "  Obscura archive is missing $bin"
-      return 1
-    fi
-    chmod +x "$OBSCURA_VENDOR_DIR/$bin" || { warn "  Could not make $bin executable"; return 1; }
-  done
-
-  # macOS marks downloaded binaries as quarantined
-  if [ "$os" = "macos" ]; then
-    xattr -d com.apple.quarantine "$OBSCURA_VENDOR_DIR/obscura" 2>/dev/null || true
-    xattr -d com.apple.quarantine "$OBSCURA_VENDOR_DIR/obscura-worker" 2>/dev/null || true
-  fi
-
-  "$OBSCURA_VENDOR_DIR/obscura" --version >/dev/null 2>&1 || {
-    warn "  Obscura binary failed its smoke test"
-    return 1
-  }
-
-  return 0
+  return 1
 }
 
-info "Installing Obscura v${OBSCURA_VERSION}..."
-if install_obscura; then
-  info "  Obscura installed at $OBSCURA_VENDOR_DIR"
+install_chromium() {
+  case "$(uname -s)" in
+    Darwin)
+      if ! command -v brew &>/dev/null; then
+        warn "  Homebrew not found; install Chromium with: brew install --cask chromium"
+        return 1
+      fi
+      brew install --cask chromium 2>&1
+      ;;
+    Linux)
+      if command -v apt-get &>/dev/null; then
+        if ! run_as_root apt-get update 2>&1; then
+          warn "  apt-get update failed (passwordless sudo may be unavailable)"
+          return 1
+        fi
+        if run_as_root apt-get install -y chromium 2>&1; then
+          return 0
+        fi
+        warn "  chromium package unavailable; trying chromium-browser"
+        run_as_root apt-get install -y chromium-browser 2>&1
+      elif command -v dnf &>/dev/null; then
+        run_as_root dnf install -y chromium 2>&1
+      elif command -v yum &>/dev/null; then
+        run_as_root yum install -y chromium 2>&1
+      elif command -v pacman &>/dev/null; then
+        run_as_root pacman -Sy --noconfirm chromium 2>&1
+      elif command -v apk &>/dev/null; then
+        run_as_root apk add --no-cache chromium 2>&1
+      else
+        warn "  No supported package manager found; install Chromium manually"
+        return 1
+      fi
+      ;;
+    *)
+      warn "  Unsupported OS for automatic Chromium install: $(uname -s)"
+      return 1
+      ;;
+  esac
+}
+
+if CHROME_PATH_FOUND="$(find_chrome)"; then
+  info "  Using existing browser: $CHROME_PATH_FOUND"
+elif install_chromium && CHROME_PATH_FOUND="$(find_chrome)"; then
+  info "  Chromium installed: $CHROME_PATH_FOUND"
 else
-  rm -rf "$OBSCURA_VENDOR_DIR"
-  if CHROME_PATH_FOUND="$(find_chrome)"; then
-    warn "  Obscura unavailable; Chrome found at $CHROME_PATH_FOUND (browser will run without stealth)."
-  else
-    warn "  Obscura unavailable and no Chrome fallback found; web tools will be disabled."
-  fi
+  warn "  Chromium/Chrome not found; web tools stay disabled until one is installed."
+  warn "  Install Chromium/Chrome and set CHROME_PATH if it is not detected automatically."
 fi
 
 # ── Step 5: Create shell wrapper ────────────────────────────────────────────

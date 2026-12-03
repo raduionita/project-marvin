@@ -1,12 +1,13 @@
 import { test, expect } from 'bun:test';
 import { Channel, ChannelMeta, Config, Model, Chat, Reply, Message, Tool, ToolMeta, Task } from '../types.js';
 import { Agent } from '../agent.js';
-import { writeFileSync, mkdirSync, mkdtempSync } from 'fs';
+import { writeFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import Engine from '../engine.js';
 import { Logger } from '../logger.js';
 import logger from '../logger.js';
+import { isLogFileTarget, stdioPointsTo } from './serve.js';
 
 // --- helpers ---
 
@@ -539,3 +540,43 @@ test('dropModels clears all models', async () => {
   expect(Object.keys(engine.models).length).toBe(0);
 });
 
+
+// ==================== duplicate log guard tests ====================
+
+test('isLogFileTarget matches exact and symlinked stdio targets', () => {
+  const work = mkdtempSync(join(tmpdir(), 'marvin-serve-log-'));
+  try {
+    const log = join(work, 'marvin.log');
+    const link = join(work, 'stdout-link');
+    writeFileSync(log, '');
+    symlinkSync(log, link);
+
+    expect(isLogFileTarget(log, log)).toBe(true);
+    expect(isLogFileTarget(link, log)).toBe(true);
+    expect(isLogFileTarget(join(work, 'other.log'), log)).toBe(false);
+    expect(isLogFileTarget(undefined, log)).toBe(false);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('stdioPointsTo detects a log file already used by stdout or stderr', () => {
+  const work = mkdtempSync(join(tmpdir(), 'marvin-serve-fd-'));
+  try {
+    const log = join(work, 'marvin.log');
+    const fdDir = join(work, 'fd');
+    mkdirSync(fdDir);
+    writeFileSync(log, '');
+
+    expect(stdioPointsTo(log, fdDir)).toBe(false);
+
+    symlinkSync(log, join(fdDir, '1'));
+    expect(stdioPointsTo(log, fdDir)).toBe(true);
+    rmSync(join(fdDir, '1'));
+
+    symlinkSync(log, join(fdDir, '2'));
+    expect(stdioPointsTo(log, fdDir)).toBe(true);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});

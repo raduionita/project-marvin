@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# uninstall.sh - Remove Marvin application (including bundled Obscura).
+# uninstall.sh - Remove Marvin application.
 #
 # Usage: bash uninstall.sh [--keep-config]
 #
@@ -62,12 +62,13 @@ else
 fi
 
 # ── Step 2: Remove the installed application directory ────────────────────────
-# This also removes the bundled Obscura binaries in vendor/obscura.
+# This also removes any files under the install directory.
+
 info "Removing install directory $INSTALL_DIR..."
 
 if [ -d "$INSTALL_DIR" ]; then
   if rm -rf "$INSTALL_DIR"; then
-    info "  Install directory removed (including vendor/obscura)."
+    info "  Install directory removed."
   else
     warn "  Could not remove $INSTALL_DIR"
   fi
@@ -97,7 +98,7 @@ echo ""
 info "Marvin uninstalled successfully!"
 echo ""
 echo "  Removed: $WRAPPER_PATH (wrapper)"
-echo "  Removed: $INSTALL_DIR (app + bundled Obscura)"
+echo "  Removed: $INSTALL_DIR (app)"
 if [ "$KEEP_CONFIG" = false ]; then
   echo "  Removed: $MARVIN_DIR (workspace)"
 else
