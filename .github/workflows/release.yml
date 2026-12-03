@@ -124,13 +124,15 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${{ steps.version.outputs.version }}"
-          ARCHIVE="marvin-${VERSION}.tar.gz"
+          # keep the archive outside the workspace: writing it inside "." makes
+          # tar include the file it is currently creating
+          ARCHIVE="$RUNNER_TEMP/marvin-${VERSION}.tar.gz"
           tar -czf "$ARCHIVE" \
             --exclude='node_modules' \
             --exclude='.git' \
             --exclude='*.test.ts' \
             --exclude='*.mock.ts' \
-            .
+            -C "$GITHUB_WORKSPACE" .
           echo "ARCHIVE=$ARCHIVE" >> "$GITHUB_ENV"
 
       # the tag points at the pushed commit; only the uploaded archive carries
