@@ -2,7 +2,7 @@ import { test, expect } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { Logger, logger, resolveLogLevel, shouldLog, LEVEL_PREFIXES, setLoggerMode, setDefaultOutput, addDefaultOutput, createFileSink, LogMethod, LogOutput } from './logger.js';
+import { Logger, logger, resolveLogLevel, shouldLog, LEVEL_PREFIXES, setLoggerMode, setDefaultOutput, addDefaultOutput, createFileSink, consoleOutput, LogMethod, LogOutput } from './logger.js';
 
 test('resolveLogLevel reads MARVIN_LOG_LEVEL and falls back to default', () => {
   const prev = process.env.MARVIN_LOG_LEVEL;
@@ -151,6 +151,41 @@ test('setLoggerMode flips every Logger instance (daemon mode)', () => {
     expect(lines[0]!.args).toEqual(['[INF]', '[SlackChannel.onConnected]', 'connected!']);
   } finally {
     setLoggerMode({ prefix: false, stripTags: true });
+  }
+});
+
+test('setLoggerMode daemon timestamps console output only when enabled', () => {
+  const prevNoColor = process.env.NO_COLOR;
+  const originalInfo = console.info;
+  const captured: unknown[][] = [];
+  process.env.NO_COLOR = '1';
+  console.info = (...args: unknown[]) => { captured.push(args); };
+  // the test preload silences the shared sink; restore the real console sink
+  const restoreSink = setDefaultOutput(consoleOutput);
+
+  try {
+    // interactive mode: no timestamp
+    setLoggerMode({ prefix: false, stripTags: true, timestamp: false });
+    new Logger({ level: 'info' }).info('hello');
+    expect(captured[0]).toEqual(['hello']);
+
+    // daemon mode: ISO timestamp before the [LEVEL] prefix and tag
+    setLoggerMode({ prefix: true, stripTags: false, timestamp: true });
+    new Logger({ level: 'info' }).info('[ServeCommand.exec]', 'online');
+
+    expect(captured[1]![0]).toMatch(/^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\]$/);
+    expect(captured[1]![1]).toBe('[INF]');
+    expect(captured[1]![2]).toBe('[ServeCommand.exec]');
+    expect(captured[1]![3]).toBe('online');
+  } finally {
+    restoreSink();
+    console.info = originalInfo;
+    setLoggerMode({ prefix: false, stripTags: true, timestamp: false });
+    if (prevNoColor === undefined) {
+      delete process.env.NO_COLOR;
+    } else {
+      process.env.NO_COLOR = prevNoColor;
+    }
   }
 });
 

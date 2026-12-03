@@ -42,32 +42,44 @@ export type LogOutput = (level: LogMethod, args: unknown[]) => void;
 const TAG_RE = /^\[[^\]]+\.[^\]]+\]$/;
 
 // shared output mode applied to every Logger instance (console vs daemon):
-// console strips [ClassName.method] tags and never prefixes [LEVEL];
-// the daemon (marvin serve) prefixes [LEVEL] and keeps the tags.
-const sharedMode = { prefix: false, stripTags: true };
+// console strips [ClassName.method] tags, never prefixes [LEVEL], and leaves
+// timestamps off; the daemon (marvin serve) prefixes [LEVEL], keeps the tags,
+// and prepends an ISO timestamp to every console/journal line.
+const sharedMode = { prefix: false, stripTags: true, timestamp: false };
 
 // flip the mode for every Logger (existing and future instances)
-export function setLoggerMode(mode: { prefix?: boolean; stripTags?: boolean }): void {
+export function setLoggerMode(mode: { prefix?: boolean; stripTags?: boolean; timestamp?: boolean }): void {
   if (mode.prefix !== undefined) {
     sharedMode.prefix = mode.prefix;
   }
   if (mode.stripTags !== undefined) {
     sharedMode.stripTags = mode.stripTags;
   }
+  if (mode.timestamp !== undefined) {
+    sharedMode.timestamp = mode.timestamp;
+  }
 }
 
 // the sink every Logger writes to when no `output` override is passed: the
 // real console by default; tests and daemon consumers can swap it in one call.
-// colors are applied here so setDefaultOutput captures stay uncolored.
-let defaultOutput: LogOutput = (level, args) => {
+// colors are applied here so setDefaultOutput captures stay uncolored. it is
+// exported so tests can restore it after the test preload swaps in a silent sink.
+export const consoleOutput: LogOutput = (level, args) => {
+  // daemon output (and journal) needs a timestamp on every line; interactive
+  // CLI output stays untouched. the file sink timestamps independently.
+  const out = sharedMode.timestamp
+    ? [`[${new Date().toISOString()}]`, ...args]
+    : args;
   const color = LEVEL_COLORS[level];
   // honor NO_COLOR and non-TTY without forcing colors; tests swap the sink
   if (color && !process.env.NO_COLOR) {
-    const colored = [...args] as unknown[];
-    if (typeof colored[0] === 'string') {
-      colored[0] = color + (colored[0] as string);
+    const colored = [...out] as unknown[];
+    // don't paint the timestamp: color the first real argument instead
+    const first = sharedMode.timestamp ? 1 : 0;
+    if (first < colored.length && typeof colored[first] === 'string') {
+      colored[first] = color + (colored[first] as string);
     } else {
-      colored.unshift(color);
+      colored.splice(first, 0, color);
     }
     const last = colored.length - 1;
     if (typeof colored[last] === 'string') {
@@ -78,8 +90,10 @@ let defaultOutput: LogOutput = (level, args) => {
     (console[level] as (...a: unknown[]) => void)(...colored);
     return;
   }
-  console[level](...args);
+  console[level](...out);
 };
+
+let defaultOutput: LogOutput = consoleOutput;
 
 // wrap the current default sink, keeping its output and adding `extra` (used
 // by `marvin serve` to tee console output into the rotating log file).

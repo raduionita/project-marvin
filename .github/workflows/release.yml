@@ -132,6 +132,7 @@ jobs:
             --exclude='.git' \
             --exclude='*.test.ts' \
             --exclude='*.mock.ts' \
+            --exclude='vendor' \
             -C "$GITHUB_WORKSPACE" .
           echo "ARCHIVE=$ARCHIVE" >> "$GITHUB_ENV"
 

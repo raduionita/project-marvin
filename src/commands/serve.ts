@@ -13,9 +13,11 @@ export default class ServeCommand extends Command {
 
   // load the app/server and its internal systems
   async exec() {
-    // daemon output: prefix every line with [LEVEL] and keep [ClassName.method]
-    // tags, so marvin.log reads e.g. `[INFO] [SlackChannel.onConnected] connected!`
-    setLoggerMode({ prefix: true, stripTags: false });
+    // daemon output: prefix every line with [LEVEL], keep [ClassName.method]
+    // tags, and timestamp console/journal lines like the log file, so
+    // `marvin.log` and `journalctl -u marvin` read
+    // `[2026-12-03T15:42:43.660Z] [INF] [SlackChannel.onConnected] connected!`
+    setLoggerMode({ prefix: true, stripTags: false, timestamp: true });
 
     // tee console output into ~/.marvin/logs/marvin.log (rotated in place,
     // so the file never grows without bound). settings.logFile === false keeps

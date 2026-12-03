@@ -96,10 +96,32 @@ if [ -n "$RELEASE_JSON" ] && echo "$RELEASE_JSON" | grep -q '"tarball_url"'; the
   fi
 
   info "  Extracting archive..."
+  # release archives omit vendor/ (Obscura is downloaded below), so keep the
+  # existing browser binaries if the download below cannot replace them
+  VENDOR_BACKUP=""
+  if [ -d "$INSTALL_DIR/vendor" ]; then
+    VENDOR_BACKUP=$(mktemp -d /tmp/marvin-vendor-XXXXXXX)
+    if ! cp -a "$INSTALL_DIR/vendor/." "$VENDOR_BACKUP/"; then
+      warn "  Could not back up $INSTALL_DIR/vendor; continuing without it"
+      rm -rf "$VENDOR_BACKUP"
+      VENDOR_BACKUP=""
+    fi
+  fi
+
   rm -rf "$INSTALL_DIR"
   mkdir -p "$INSTALL_DIR"
   tar -xzf "$TMPFILE" -C "$INSTALL_DIR" --strip-components=1
   rm -f "$TMPFILE"
+
+  if [ -n "$VENDOR_BACKUP" ]; then
+    if [ ! -d "$INSTALL_DIR/vendor" ]; then
+      mkdir -p "$INSTALL_DIR/vendor"
+      if ! cp -a "$VENDOR_BACKUP/." "$INSTALL_DIR/vendor/"; then
+        warn "  Could not restore the previous vendor/ directory"
+      fi
+    fi
+    rm -rf "$VENDOR_BACKUP"
+  fi
   info "  Archive extracted to $INSTALL_DIR"
 else
   error "No release found. This script requires a published release."

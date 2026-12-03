@@ -84,7 +84,7 @@ If running natively on Windows PowerShell:
 
 ### Browser behavior
 
-The browser starts automatically in Obscura stealth mode; no configuration is required. Obscura always lives inside Marvin's install directory at `vendor/obscura/obscura` (`.exe` on Windows); there is no environment override. Chrome is used as a non-stealth fallback, resolved from `CHROME_PATH`, `PUPPETEER_EXECUTABLE_PATH`, well-known install paths, or `PATH`.
+The browser starts automatically in Obscura stealth mode; no configuration is required. Obscura always lives inside Marvin's install directory at `vendor/obscura/obscura` (`.exe` on Windows); there is no environment override. Chrome is used as a non-stealth fallback, resolved from `CHROME_PATH`, `PUPPETEER_EXECUTABLE_PATH`, well-known install paths, or `PATH`. Release archives omit `vendor/`, so self-updates copy the existing `vendor/` tree from the backup instead of deleting the downloaded browser.
 
 If Obscura fails to start, Marvin warns and retries with Chrome. If neither is available it warns again and keeps running with the web tools disabled.
 
@@ -213,7 +213,7 @@ Engine notices (startup, reload, post-update restart, update availability) are a
 
 ### Operations
 
-`serve` writes to the console and to `~/.marvin/logs/marvin.log`, rotating at 5MB and keeping 7 archives (`settings.logFile: false` keeps console/journal only). Fatal `uncaughtException` / `unhandledRejection` exit with code 1 so systemd restarts the daemon (`Restart=always`); set `settings.exitOnError: false` to keep running instead. The systemd unit sends stdout/stderr to the journal, while `marvin logs` reads the rotated file.
+`serve` writes to the console and to `~/.marvin/logs/marvin.log`, rotating at 5MB and keeping 7 archives (`settings.logFile: false` keeps console/journal only). Daemon console/journal lines carry a UTC ISO timestamp, e.g. `[2026-12-03T15:42:43.660Z] [WRN] [BrowserSystem.load] ...`; interactive CLI commands stay un-timestamped. Fatal `uncaughtException` / `unhandledRejection` exit with code 1 so systemd restarts the daemon (`Restart=always`); set `settings.exitOnError: false` to keep running instead. The systemd unit sends stdout/stderr to the journal, while `marvin logs` reads the rotated file.
 
 ---
 

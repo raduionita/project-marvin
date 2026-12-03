@@ -255,6 +255,14 @@ fi
 
 mkdir -p "$ROOT"
 if ! tar -xzf "$ARCHIVE" -C "$ROOT" --strip-components=1; then rollback; fi
+
+# release archives never contain vendor/ (obscura is downloaded by install.sh),
+# so carry the existing binaries over instead of deleting them on every update
+if [ -d "$BACKUP/vendor" ]; then
+  mkdir -p "$ROOT/vendor"
+  if ! cp -a "$BACKUP/vendor/." "$ROOT/vendor/"; then rollback; fi
+fi
+
 if ! (cd "$ROOT" && "$BUN" install --frozen-lockfile); then rollback; fi
 
 restart
