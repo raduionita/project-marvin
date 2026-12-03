@@ -1,7 +1,7 @@
 import { join } from "path";
 import { existsSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "fs";
 
-import logger from './logger.js';
+import logger, { formatTimestamp } from './logger.js';
 import { listSystems, loadSystem } from "./systems";
 import { Command, Config, Channel, Tool, Model, System, Task, Message, Skill, ToolMeta } from "./types";
 import { Agent } from './agent.js';
@@ -14,6 +14,40 @@ import { listModels } from "./models/index.js";
 import type BrowserSystem from "./systems/browser.js";
 import { readVersion } from './helpers/index.js';
 import { execCommand } from './commands/index.js';
+
+const ONLINE_NOTICE_MAX_AGENTS = 4;
+
+export function formatOnlineNotice(
+  version: string,
+  agentIds: string[],
+  tasks: { total: number; enabled: number },
+  now: Date = new Date(),
+): string {
+  const ids = [...agentIds].sort();
+  const visible = ids.slice(0, ONLINE_NOTICE_MAX_AGENTS);
+  const hidden = ids.length - visible.length;
+  const agentLabel = ids.length === 1 ? 'Agent' : 'Agents';
+  const agentLine = ids.length === 0
+    ? '- No agents loaded'
+    : `- ${agentLabel}: **${ids.length}** (${visible.join(', ')}${hidden > 0 ? `, +${hidden} more` : ''})`;
+
+  let taskLine: string;
+  if (tasks.total === 0) {
+    taskLine = '- No tasks configured';
+  } else if (tasks.enabled === tasks.total) {
+    taskLine = `- Tasks: **${tasks.enabled} enabled**`;
+  } else {
+    taskLine = `- Tasks: **${tasks.enabled} enabled** of ${tasks.total} total`;
+  }
+
+  return [
+    `**Marvin v${version} is online**`,
+    '',
+    agentLine,
+    taskLine,
+    `- Started: ${formatTimestamp(now).replace('T', ' ')} UTC`,
+  ].join('\n');
+}
 
 export default class Engine {
   public state: 'none' | 'load' | 'exec' | 'drop' = 'none';
@@ -114,8 +148,12 @@ export default class Engine {
     this.state = 'exec';
 
     // tell every channel the engine is up (startup, reload, post-update restart)
-    const count = Object.values(this.tasks).filter(t => t.enabled).length;
-    await this.notify(`Marvin v${readVersion(this.root)} is online — ${Object.keys(this.agents).length} agent(s), ${count} task(s).`);
+    const enabledTasks = Object.values(this.tasks).filter(t => t.enabled).length;
+    await this.notify(formatOnlineNotice(
+      readVersion(this.root),
+      Object.keys(this.agents),
+      { total: Object.keys(this.tasks).length, enabled: enabledTasks },
+    ));
   }
 
   // stop scheduling new task runs; a run already in flight is allowed to finish

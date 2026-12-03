@@ -52,7 +52,7 @@ export default class ServeCommand extends Command {
     // daemon output: prefix every line with [LEVEL], keep [ClassName.method]
     // tags, and timestamp console/journal lines like the log file, so
     // `marvin.log` and `journalctl -u marvin` read
-    // `[2026-12-03T15:42:43.660Z] [INF] [SlackChannel.onConnected] connected!`
+    // `[2026-12-03T15:42:43] [INF] [SlackChannel.onConnected] connected!`
     setLoggerMode({ prefix: true, stripTags: false, timestamp: true });
 
     // tee console output into ~/.marvin/logs/marvin.log (rotated in place,
@@ -63,7 +63,7 @@ export default class ServeCommand extends Command {
     if (this.engine.config.settings.logFile !== false) {
       const logPath = join(this.engine.work, 'logs', 'marvin.log');
       if (stdioPointsTo(logPath)) {
-        logger.warn('[ServeCommand.exec]', `stdio already writes to ${logPath}; skipping the in-app file sink to avoid duplicate log lines (run "marvin enable" to refresh marvin.service)`);
+        logger.debug('[ServeCommand.exec]', `stdio already writes to ${logPath}; skipping the in-app file sink`);
       } else {
         addDefaultOutput(createFileSink({ path: logPath }));
       }

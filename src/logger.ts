@@ -60,6 +60,13 @@ export function setLoggerMode(mode: { prefix?: boolean; stripTags?: boolean; tim
   }
 }
 
+// second-precision UTC timestamp used by daemon console lines and the file
+// sink: `2026-12-03T17:24:04`. milliseconds add noise and the trailing `Z`
+// is redundant because every daemon timestamp is UTC.
+export function formatTimestamp(date: Date = new Date()): string {
+  return date.toISOString().slice(0, 19);
+}
+
 // the sink every Logger writes to when no `output` override is passed: the
 // real console by default; tests and daemon consumers can swap it in one call.
 // colors are applied here so setDefaultOutput captures stay uncolored. it is
@@ -68,7 +75,7 @@ export const consoleOutput: LogOutput = (level, args) => {
   // daemon output (and journal) needs a timestamp on every line; interactive
   // CLI output stays untouched. the file sink timestamps independently.
   const out = sharedMode.timestamp
-    ? [`[${new Date().toISOString()}]`, ...args]
+    ? [`[${formatTimestamp()}]`, ...args]
     : args;
   const color = LEVEL_COLORS[level];
   // honor NO_COLOR and non-TTY without forcing colors; tests swap the sink
@@ -107,7 +114,7 @@ export function addDefaultOutput(extra: LogOutput): () => void {
   return () => { defaultOutput = prev; };
 }
 
-// one plain line per emitted log entry: `[ISO date] message` (no colors, no
+// one plain line per emitted log entry: `[timestamp] message` (no colors, no
 // ANSI codes, so the file stays greppable)
 function formatFileLine(args: unknown[]): string {
   const text = args.map((arg) => {
@@ -119,7 +126,7 @@ function formatFileLine(args: unknown[]): string {
     }
   }).join(' ');
 
-  return `[${new Date().toISOString()}] ${text}`;
+  return `[${formatTimestamp()}] ${text}`;
 }
 
 // rotate marvin.log -> .1, shifting older archives up to `maxFiles`

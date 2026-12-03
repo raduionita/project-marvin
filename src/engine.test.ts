@@ -2,7 +2,7 @@ import { test, expect } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
-import Engine from './engine.js';
+import Engine, { formatOnlineNotice } from './engine.js';
 import { Mcp } from './mcp.js';
 import { Logger } from './logger.js';
 import { Chat, Config, Message, Task, Tool, ToolMeta } from './types.js';
@@ -1382,4 +1382,52 @@ test('notify reaches every channel and tolerates failures', async () => {
   // channels without notify support are skipped
   engine.channels = { legacy: {} as never };
   expect(await engine.notify('legacy')).toBe(false);
+});
+
+test('formatOnlineNotice lists agents, task counts, and the start time', () => {
+  const notice = formatOnlineNotice(
+    '1.0.3',
+    ['researcher', 'marvin'],
+    { total: 4, enabled: 3 },
+    new Date('2026-12-03T17:24:04.649Z'),
+  );
+
+  expect(notice).toBe([
+    '**Marvin v1.0.3 is online**',
+    '',
+    '- Agents: **2** (marvin, researcher)',
+    '- Tasks: **3 enabled** of 4 total',
+    '- Started: 2026-12-03 17:24:04 UTC',
+  ].join('\n'));
+});
+
+test('formatOnlineNotice handles an empty engine and fully enabled tasks', () => {
+  expect(formatOnlineNotice('1.0.0', [], { total: 0, enabled: 0 })).toContain('- No agents loaded\n- No tasks configured');
+  expect(formatOnlineNotice('1.0.0', ['marvin'], { total: 2, enabled: 2 })).toContain('- Agent: **1** (marvin)\n- Tasks: **2 enabled**');
+});
+
+test('exec posts the formatted online notice', async () => {
+  const engine = buildEngine();
+  engine.agents['marvin'] = new Agent(engine, {
+    id: 'marvin',
+    enabled: true,
+    identity: '',
+    channels: {},
+    model: {} as never,
+  });
+
+  const sent: string[] = [];
+  engine.notify = async (text: string) => {
+    sent.push(text);
+    return true;
+  };
+
+  await engine.exec();
+
+  expect(engine.state).toBe('exec');
+  expect(sent.length).toBe(1);
+  expect(sent[0]).toContain('**Marvin v');
+  expect(sent[0]).toContain('- Agent: **1** (marvin)');
+  expect(sent[0]).toContain('- No tasks configured');
+  expect(sent[0]).toMatch(/- Started: \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC$/);
 });

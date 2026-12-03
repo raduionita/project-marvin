@@ -2,7 +2,7 @@ import { test, expect } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { Logger, logger, resolveLogLevel, shouldLog, LEVEL_PREFIXES, setLoggerMode, setDefaultOutput, addDefaultOutput, createFileSink, consoleOutput, LogMethod, LogOutput } from './logger.js';
+import { Logger, logger, resolveLogLevel, shouldLog, LEVEL_PREFIXES, setLoggerMode, setDefaultOutput, addDefaultOutput, createFileSink, consoleOutput, formatTimestamp, LogMethod, LogOutput } from './logger.js';
 
 test('resolveLogLevel reads MARVIN_LOG_LEVEL and falls back to default', () => {
   const prev = process.env.MARVIN_LOG_LEVEL;
@@ -173,7 +173,7 @@ test('setLoggerMode daemon timestamps console output only when enabled', () => {
     setLoggerMode({ prefix: true, stripTags: false, timestamp: true });
     new Logger({ level: 'info' }).info('[ServeCommand.exec]', 'online');
 
-    expect(captured[1]![0]).toMatch(/^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\]$/);
+    expect(captured[1]![0]).toMatch(/^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\]$/);
     expect(captured[1]![1]).toBe('[INF]');
     expect(captured[1]![2]).toBe('[ServeCommand.exec]');
     expect(captured[1]![3]).toBe('online');
@@ -187,6 +187,10 @@ test('setLoggerMode daemon timestamps console output only when enabled', () => {
       process.env.NO_COLOR = prevNoColor;
     }
   }
+});
+
+test('formatTimestamp drops milliseconds and the timezone suffix', () => {
+  expect(formatTimestamp(new Date('2026-12-03T17:24:04.649Z'))).toBe('2026-12-03T17:24:04');
 });
 
 test('Logger uses the shared default output when no override is set', () => {
@@ -219,7 +223,7 @@ test('createFileSink appends plain timestamped lines and creates the directory',
   sink('info', ['[INF]', '[SlackChannel.sendMessage]', 'hello', 42]);
 
   const line = readFileSync(path, 'utf-8').trim();
-  expect(line).toMatch(/^\[\d{4}-\d{2}-\d{2}T[^\]]+\] \[INF\] \[SlackChannel.sendMessage\] hello 42$/);
+  expect(line).toMatch(/^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\] \[INF\] \[SlackChannel.sendMessage\] hello 42$/);
   expect(line).not.toContain('\x1b[');
   rmSync(work, { recursive: true, force: true });
 });

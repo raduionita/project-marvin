@@ -539,7 +539,7 @@ Suggested fix: raise the ledger client timeout to 8s and cap the batch job at 50
   <!-- 5 -->
   <section class="sample">
     <h2>5 · Owner notices</h2>
-    <p class="caption">Sent by <code>Engine.notifyOwner()</code> to <code>settings.owner.slack</code>. Plain text, no card.</p>
+    <p class="caption">Sent by <code>Engine.notifyOwner()</code> to <code>settings.owner.slack</code>. Plain text with markdown formatting, no card.</p>
 
     <div class="window">
       <div class="window-bar">
@@ -551,7 +551,7 @@ Suggested fix: raise the ledger client timeout to 8s and cap the batch job at 50
           <div class="avatar">M</div>
           <div class="body">
             <div class="meta"><span class="author">Marvin</span><span class="app">APP</span><span class="time">8:00 AM</span></div>
-            <div>Marvin v1.0.0 is online — 2 agent(s), 4 task(s).</div>
+            <div><strong>Marvin v1.0.0 is online</strong><br><br>- Agents: <strong>2</strong> (marvin, researcher)<br>- Tasks: <strong>4 enabled</strong><br>- Started: 2026-12-03 17:24:04 UTC</div>
           </div>
         </div>
         <div class="message">

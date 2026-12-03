@@ -159,12 +159,16 @@ markdown path as sample 3.
 
 ## 5. Owner notices (DM or configured channel)
 
-Posted by `Engine.notifyOwner()` to `settings.owner.slack`. Plain text, no card.
+Posted by `Engine.notifyOwner()` to `settings.owner.slack`. Plain text with markdown formatting, no card.
 
 Startup / reload / post-update restart:
 
 ```text
-Marvin v1.0.0 is online — 2 agent(s), 4 task(s).
+**Marvin v1.0.0 is online**
+
+- Agents: **2** (marvin, researcher)
+- Tasks: **4 enabled**
+- Started: 2026-12-03 17:24:04 UTC
 ```
 
 New release on a source checkout (auto-update skipped):
