@@ -29,4 +29,9 @@ export default class WhatsAppChannel extends Channel {
     logger.warn('[WhatsAppChannel.info]', 'whatsapp is not implemented');
     return { groups: {} };
   }
+
+  async notify(text: string): Promise<boolean> {
+    logger.warn('[WhatsAppChannel.notify]', 'whatsapp is not implemented, dropping notice:', text.slice(0, 64));
+    return false;
+  }
 }

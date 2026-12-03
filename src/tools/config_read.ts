@@ -7,7 +7,7 @@ import logger from '../logger.js';
 export default class ConfigReadTool extends Tool {
   public meta: ToolMeta = {
     type: 'function',
-    group: 'marvin',
+    group: 'engine',
     function: {
       name: 'config_read',
       description: 'Read the Marvin config (redacted). With a key, read a single dotted path.',

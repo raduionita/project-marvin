@@ -181,7 +181,19 @@ bun run src/marvin.ts skills list
 bun run src/marvin.ts status
 bun run src/marvin.ts logs -n 50
 bun run src/marvin.ts reload
+bun run src/marvin.ts pause
+bun run src/marvin.ts resume
+
+# Self-update (release installs)
+bun run src/marvin.ts update check
+bun run src/marvin.ts update
 ```
+
+`pause` stops scheduling new task runs; a run already in flight finishes. `resume` re-arms every task. Pause is runtime-only: a reload or restart resumes scheduling. From the HTTP API use `POST /pause` and `POST /resume` (bearer token required), and `GET /status` reports `{ state, paused, version, tasks }`.
+
+### Releases
+
+`package.json` holds the **major.minor base** (e.g. `1.0.0`); the patch is derived from tags, so you only edit it when you want a new minor. On every push to `main` (and manual dispatch), `.github/workflows/release.yml` computes the next patch for that minor, writes it into the release archive only, and creates a tag/release. Nothing is committed, so CI never touches `main` and local `package.json` edits cannot conflict. Notes are generated for `<previous-tag>...<version>`, and only the 5 highest versions are kept. Because the tag points at your commit (which still says `1.0.0`), `install.sh` and the update command download the uploaded `marvin-<version>.tar.gz` asset rather than the source tarball.
 
 ### Tasks and memory
 
@@ -195,7 +207,9 @@ Each task can also bound a run: `maxSteps` (1-100, default 20), `runTimeoutMs` (
 
 ### Channels
 
-Slack is the only implemented channel. Long messages are split into multiple posts (chunks after the first are threaded under it), and rate limits (`ratelimited` / HTTP 5xx) are retried with backoff. Slash commands (`/marvin <command>`) run non-interactive commands and reply with their output; daemon-mutating commands and interactive subcommands (`add`, `edit`, `chat`, `use`, `drop`, ...) are rejected with a hint, so the daemon can never block on stdin. `telegram` and `whatsapp` are stubs: they log a warning and return `ok: false` instead of posting.
+Slack is the only implemented channel. Each mention or task result is rendered as a single `task_card` block (status `in_progress` → `complete`/`error`) updated in place, with a compact context footer; answers longer than the card limit fall back to chunked markdown. Rate limits (`ratelimited` / HTTP 5xx) are retried with backoff. Slash commands (`/marvin <command>`) run non-interactive commands and reply with their output; daemon-mutating commands and interactive subcommands (`add`, `edit`, `chat`, `use`, `drop`, ...) are rejected with a hint, so the daemon can never block on stdin. `telegram` and `whatsapp` are stubs: they log a warning and return `ok: false` instead of posting.
+
+Engine notices (startup, reload, post-update restart, update availability) are a channel concern: `Engine.notify(text)` fans out to every loaded channel and a channel implements `notify()` to decide where its notices go. No owner is configured. Slack posts to the app's own DM with you: it prefers a persisted channel id (`~/.marvin/notify.json`), otherwise discovers an existing DM via `conversations.list` when the app has `im:read`, and always learns the channel from your first DM. Scopes: `chat:write` is required; `im:read` is optional (only for discovery before the first DM). `telegram` and `whatsapp` stubs return `false` until implemented.
 
 ### Operations
 

@@ -10,7 +10,7 @@ const ALLOWED_ROOTS = ['settings', 'agents', 'tasks', 'models', 'channels', 'mcp
 export default class ConfigWriteTool extends Tool {
   public meta: ToolMeta = {
     type: 'function',
-    group: 'marvin',
+    group: 'engine',
     function: {
       name: 'config_write',
       description: 'Write one value into the Marvin config (persisted to marvin.json).',

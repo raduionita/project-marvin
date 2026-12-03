@@ -86,6 +86,11 @@ class TestChannel extends Channel {
   async info(): Promise<{ groups: { [key: string]: string } }> {
     return { groups: {} };
   }
+
+  async notify(text: string): Promise<boolean> {
+    logger.debug('[TestChannel.notify]', text);
+    return false;
+  }
 }
 
 /** Build a fully wired engine with an agent, mock model, and mock channel. */

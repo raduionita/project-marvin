@@ -69,8 +69,21 @@ if [ -n "$RELEASE_JSON" ] && echo "$RELEASE_JSON" | grep -q '"tarball_url"'; the
   info "  Release source: $RELEASE_URL"
   info "  Latest release: $LATEST_TAG"
 
-  # https://api.github.com/repos/{owner}/{repo}/tarball/{tag}
-  TARBALL_URL=$(echo "$RELEASE_JSON" | grep '"tarball_url"' | head -1 | sed 's/.*"tarball_url": "\(.*\)".*/\1/')""
+  ARCHIVE_NAME="marvin-${LATEST_TAG#v}.tar.gz"
+  ASSET_URL=$(echo "$RELEASE_JSON" \
+    | grep -o '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]*"' \
+    | sed 's/.*"\(https[^"]*\)".*/\1/' \
+    | grep -F "/${ARCHIVE_NAME}" \
+    | head -1 || true)
+
+  if [ -n "$ASSET_URL" ]; then
+    TARBALL_URL="$ASSET_URL"
+    info "  Using release archive: $ARCHIVE_NAME"
+  else
+    # https://api.github.com/repos/{owner}/{repo}/tarball/{tag}
+    TARBALL_URL=$(echo "$RELEASE_JSON" | grep '"tarball_url"' | head -1 | sed 's/.*"tarball_url": "\(.*\)".*/\1/')
+    info "  Release archive missing, falling back to the source tarball"
+  fi
 
   info "  Downloading $TARBALL_URL..."
   TMPFILE=$(mktemp /tmp/marvin-XXXXXXX.tar.gz)

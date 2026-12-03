@@ -45,7 +45,7 @@ test('stateWrite tool metadata', () => {
   const { engine, home } = mockEngine();
   const tool = new StateWriteTool(engine);
   expect(tool.meta.function.name).toBe('state_write');
-  expect(tool.meta.group).toBe('marvin');
+  expect(tool.meta.group).toBe('engine');
   cleanup(home);
 });
 

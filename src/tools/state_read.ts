@@ -4,7 +4,7 @@ import logger from '../logger.js';
 export default class StateReadTool extends Tool {
   public meta: ToolMeta = {
     type: 'function',
-    group: 'marvin',
+    group: 'engine',
     function: {
       name: 'state_read',
       description: 'Read the current Marvin runtime state.',

@@ -12,9 +12,13 @@ import { Mcp, McpTool, makeMcpToolName } from "./mcp";
 import { listSkills, loadSkill } from "./skills/index.js";
 import { listModels } from "./models/index.js";
 import type BrowserSystem from "./systems/browser.js";
+import { readVersion } from './helpers/index.js';
+import { execCommand } from './commands/index.js';
 
 export default class Engine {
   public state: 'none' | 'load' | 'exec' | 'drop' = 'none';
+  // runtime pause: in-flight runs finish, no new runs are scheduled
+  public paused: boolean = false;
 
   public config: Config = constants.DEFAULT_CONFIG as Config;
 
@@ -98,6 +102,9 @@ export default class Engine {
       return;
     }
 
+    // a fresh exec (startup/reload) always resumes scheduling
+    this.paused = false;
+
     // for each task, start setTimeout
     for (const [taskId, task] of Object.entries(this.tasks)) {
       this.schedule(task, task.schedule, taskId);
@@ -105,6 +112,112 @@ export default class Engine {
     }
 
     this.state = 'exec';
+
+    // tell every channel the engine is up (startup, reload, post-update restart)
+    const count = Object.values(this.tasks).filter(t => t.enabled).length;
+    await this.notify(`Marvin v${readVersion(this.root)} is online — ${Object.keys(this.agents).length} agent(s), ${count} task(s).`);
+  }
+
+  // stop scheduling new task runs; a run already in flight is allowed to finish
+  pause(): boolean {
+    if (this.state !== 'exec' || this.paused) return false;
+
+    this.paused = true;
+    for (const task of Object.values(this.tasks)) {
+      if (task.timeout) clearTimeout(task.timeout);
+      task.timeout = null;
+    }
+
+    logger.info('[Engine.pause]', 'tasks paused');
+    return true;
+  }
+
+  // resume scheduling every task after a pause
+  resume(): boolean {
+    if (this.state !== 'exec' || !this.paused) return false;
+
+    this.paused = false;
+    for (const [taskId, task] of Object.entries(this.tasks)) {
+      this.schedule(task, task.schedule, taskId);
+    }
+
+    logger.info('[Engine.resume]', 'tasks resumed');
+    return true;
+  }
+
+  // current runtime state, for the http api / status command
+  readStatus() {
+    return {
+      state: this.state,
+      paused: this.paused,
+      version: readVersion(this.root),
+      tasks: Object.values(this.tasks).map(task => ({
+        id: task.id,
+        enabled: task.enabled,
+        type: task.type,
+        schedule: task.schedule,
+      })),
+    };
+  }
+
+  // best-effort notice on every loaded channel; a missing/broken channel must
+  // never break a run, and the engine stays ignorant of channel specifics
+  async notify(text: string): Promise<boolean> {
+    const channels = Object.entries(this.channels);
+    if (!channels.length) {
+      logger.debug('[Engine.notify]', 'no channels loaded, skipping');
+      return false;
+    }
+
+    const results = await Promise.all(channels.map(async ([name, channel]) => {
+      if (typeof channel.notify !== 'function') {
+        logger.warn('[Engine.notify]', `channel ${name} does not support notifications`);
+        return false;
+      }
+
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), constants.NOTIFY_TIMEOUT_MS);
+      });
+
+      try {
+        const sent = await Promise.race([channel.notify(text), timeout]);
+        if (!sent) logger.warn('[Engine.notify]', `channel ${name} did not deliver the notice`);
+        return sent;
+      } catch (err) {
+        logger.warn('[Engine.notify]', `channel ${name} notice failed:`, (err as Error).message);
+        return false;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }));
+
+    return results.some(Boolean);
+  }
+
+  // hourly update check: scheduling only, the update command owns the logic
+  async execUpdateCheck(taskId: string) {
+    logger.debug('[Engine.execUpdateCheck]', taskId);
+
+    if (this.state !== 'exec' || this.paused) {
+      logger.info('[Engine.execUpdateCheck]', `task ${taskId} skipped (assistant paused/not running)`);
+      return;
+    }
+
+    const task = this.tasks[taskId];
+    if (!task) return;
+    if (task.running) return;
+
+    task.running = true;
+
+    try {
+      await execCommand(this, 'update', ['auto']);
+    } catch (err) {
+      logger.warn('[Engine.execUpdateCheck]', 'update check failed:', (err as Error).message);
+    } finally {
+      task.running = false;
+      if (!this.paused) this.schedule(task, task.schedule, taskId);
+    }
   }
 
   async scanProject() {
@@ -397,7 +510,12 @@ export default class Engine {
 
   // picks the tool subset for an agent from its configured groups. the control group is always included; empty groups = only control.
   pickTools(groups: string[]): Record<string, Tool> {
-    const wanted = new Set(groups);
+    // 1.0 renamed the infrastructure group "marvin" to "engine"; keep the old
+    // name working so existing configs do not silently lose tools
+    const wanted = new Set(groups.map(group => group === 'marvin' ? 'engine' : group));
+    if (groups.some(group => group === 'marvin')) {
+      logger.warn('[Engine.pickTools]', 'tool group "marvin" was renamed to "engine", please update marvin.json');
+    }
     const picked: Record<string, Tool> = {};
     for (const [name, tool] of Object.entries(this.tools)) {
       if (tool.meta.group === 'control' || wanted.has(tool.meta.group)) {
@@ -515,6 +633,22 @@ export default class Engine {
       } as Task;
 
       logger.info('[Engine.loadTasks]', `task "sweep" created (agent ${marvinId})`);
+
+      // hourly release check + self-update (installed releases only)
+      if (this.config.settings.autoUpdate !== false && !this.isTest) {
+        this.tasks['update'] = {
+          id: 'update',
+          enabled: true,
+          type: 'update',
+          agent: marvin,
+          schedule: constants.UPDATE_CHECK_MS,
+          timeout: null,
+          maxSteps: 0,
+          input: 'update',
+        } as Task;
+
+        logger.info('[Engine.loadTasks]', `task "update" created (agent ${marvinId})`);
+      }
     }
 
     // config tasks
@@ -711,6 +845,9 @@ export default class Engine {
       case 'sweep':
         run = this.execSweep.bind(this);
         break;
+      case 'update':
+        run = this.execUpdateCheck.bind(this);
+        break;
       case 'task':
       default:
         run = this.execTask.bind(this);
@@ -736,7 +873,7 @@ export default class Engine {
     logger.debug('[Engine.execMonitor]', taskId);
 
     // check assistant state
-    if (this.state !== 'exec') {
+    if (this.state !== 'exec' || this.paused) {
       logger.info('[Engine.execMonitor]', `task ${taskId} skipped (assistant NOT running)`);
       return;
     }
@@ -754,7 +891,7 @@ export default class Engine {
     } catch (err) {
       logger.error('[Engine.execMonitor]', `monitor pass failed:`, err);
     } finally {
-      this.schedule(task, task.schedule, taskId);
+      if (!this.paused) this.schedule(task, task.schedule, taskId);
     }
   }
 
@@ -845,7 +982,7 @@ export default class Engine {
     logger.debug('[Engine.execSweep]', taskId);
 
     // check assistant state
-    if (this.state !== 'exec') {
+    if (this.state !== 'exec' || this.paused) {
       logger.info('[Engine.execSweep]', `task ${taskId} skipped (assistant NOT running)`);
       return;
     }
@@ -907,7 +1044,7 @@ export default class Engine {
     task.schedule = removed > 0 ? constants.SWEEP_MIN_MS : next;
 
     // re-schedule next execution
-    this.schedule(task, task.schedule, taskId);
+    if (!this.paused) this.schedule(task, task.schedule, taskId);
   }
 
   // prompts the LLM with the task input, sends the result through channels, then reschedules
@@ -915,7 +1052,7 @@ export default class Engine {
     logger.debug('[Engine.execTask]', taskId);
 
     // check assistant state
-    if (this.state !== 'exec') {
+    if (this.state !== 'exec' || this.paused) {
       logger.warn('[Engine.execTask]', `task ${taskId} skipped (assistant NOT running)`);
       return;
     }
@@ -1023,7 +1160,7 @@ export default class Engine {
       logger.error('[Engine.execTask]', `task ${taskId} failed:`, err);
     } finally {
       task.running = false;
-      this.schedule(task, task.schedule, taskId);
+      if (!this.paused) this.schedule(task, task.schedule, taskId);
     }
   }
 }

@@ -29,7 +29,7 @@ test('configRead tool metadata', () => {
   const { engine, home } = mockEngine(sample);
   const tool = new ConfigReadTool(engine);
   expect(tool.meta.function.name).toBe('config_read');
-  expect(tool.meta.group).toBe('marvin');
+  expect(tool.meta.group).toBe('engine');
   cleanup(home);
 });
 

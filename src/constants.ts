@@ -12,6 +12,19 @@ You are Marvin - the AI sidekick.
 
 export const DEFAULT_MAX_STEPS = 20;
 
+// release/update source (must match install.sh)
+export const GITHUB_OWNER = 'raduionita';
+export const GITHUB_REPO = 'project-marvin';
+export const INSTALL_DIR = `${process.env.HOME}/.local/share/marvin`;
+// check GitHub for a newer release once an hour
+export const UPDATE_CHECK_MS = 60 * 60 * 1000;
+export const UPDATE_REQUEST_TIMEOUT_MS = 10 * 1000;
+export const UPDATE_DOWNLOAD_TIMEOUT_MS = 60 * 1000;
+// a lock older than this is considered abandoned (crashed updater)
+export const UPDATE_LOCK_MS = 2 * 60 * 60 * 1000;
+// how long a startup/update notification may take before it is abandoned
+export const NOTIFY_TIMEOUT_MS = 10 * 1000;
+
 // fixed rules appended to every agent identity. kept out of the per-turn
 // context so the system prompt (the cacheable prefix) stays stable.
 export const IDENTITY_RULES = `## Rules
@@ -28,6 +41,8 @@ export const RELOAD_DEFER_MS = 2000;
 // slack: max characters per markdown block before the message is chunked
 // (Slack's hard limit is ~12k; keep headroom for markdown)
 export const SLACK_MAX_BLOCK_CHARS = 11_000;
+// task cards cap the rich-text output; longer answers use the markdown path
+export const SLACK_CARD_MAX_CHARS = 2_500;
 // slack: attempts per chunk on rate limits / transient failures
 export const SLACK_SEND_RETRIES = 3;
 // cached chats idle for longer than this are swept from memory
@@ -114,6 +129,8 @@ export const DEFAULT_CONFIG = {
     memory: true,
     exitOnError: true,
     logFile: true,
+    // check GitHub hourly and install newer releases
+    autoUpdate: true,
   },
   channels: {},
   mcps: {},

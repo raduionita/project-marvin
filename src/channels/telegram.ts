@@ -29,4 +29,9 @@ export default class TelegramChannel extends Channel {
     logger.warn('[TelegramChannel.info]', 'telegram is not implemented');
     return { groups: {} };
   }
+
+  async notify(text: string): Promise<boolean> {
+    logger.warn('[TelegramChannel.notify]', 'telegram is not implemented, dropping notice:', text.slice(0, 64));
+    return false;
+  }
 }

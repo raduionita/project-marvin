@@ -24,4 +24,9 @@ export default class MockChannel extends Channel {
     logger.debug('[MockChannel.listGroups]', 'no groups');
     return { groups: {} };
   }
+
+  async notify(text: string): Promise<boolean> {
+    logger.debug('[MockChannel.notify]', text);
+    return false;
+  }
 }

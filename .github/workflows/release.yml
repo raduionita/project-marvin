@@ -2,14 +2,19 @@ name: Release
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches:
+      - main
+  workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
 jobs:
-  release:
+  verify:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -23,22 +28,135 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      - name: Tests
+        run: bun test
+
+      - name: Build
+        run: bun run build
+
+  release:
+    needs: verify
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      # package.json holds the major.minor base (e.g. 1.0.0); the patch is
+      # derived from tags and injected into the release artifact only. nothing
+      # is committed, so local package.json edits never conflict with CI.
+      - name: Compute version
+        id: version
+        run: |
+          set -euo pipefail
+          BASE="$(bun -e "console.log(require('./package.json').version)" | tr -d '[:space:]')"
+          BASE="${BASE#v}"
+          if ! echo "$BASE" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "invalid package.json version: '$BASE' (expected major.minor.patch)" >&2
+            exit 1
+          fi
+
+          MAJOR="${BASE%%.*}"
+          REST="${BASE#*.}"
+          MINOR="${REST%%.*}"
+          PATCH="${REST#*.}"
+
+          LATEST="$(git tag -l "${MAJOR}.${MINOR}.*" \
+            | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' \
+            | sort -V \
+            | tail -n 1 || true)"
+
+          if [ -n "$LATEST" ]; then
+            NEXT=$((10#${LATEST##*.} + 1))
+          else
+            NEXT=0
+          fi
+
+          # an explicitly committed patch acts as a floor
+          if [ "$((10#$PATCH))" -gt "$NEXT" ]; then
+            NEXT=$((10#$PATCH))
+          fi
+
+          VERSION="${MAJOR}.${MINOR}.${NEXT}"
+          bun -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));p.version='$VERSION';fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n');"
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "releasing $VERSION (base $BASE, latest tag: ${LATEST:-none})"
+
+      # previous version = highest tag strictly below the computed version
+      - name: Find previous tag
+        id: previous
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.version.outputs.version }}"
+          PREV="$(git tag -l \
+            | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' \
+            | sort -V \
+            | awk -v cur="$VERSION" '
+                function cmp(a, b,   A, B, i, n) {
+                  n = split(a, A, ".")
+                  split(b, B, ".")
+                  for (i = 1; i <= n; i++) {
+                    if ((A[i] + 0) < (B[i] + 0)) return -1
+                    if ((A[i] + 0) > (B[i] + 0)) return 1
+                    if (i == length(B) && length(A) > length(B)) return 1
+                  }
+                  return 0
+                }
+                { if (cmp($0, cur) < 0) prev = $0 }
+                END { print prev }
+              ' || true)"
+          echo "previous=${PREV}" >> "$GITHUB_OUTPUT"
+          echo "previous tag: ${PREV:-none}"
+
       - name: Create release archive
         run: |
-          TAG="${{ github.ref_name }}"
-          ARCHIVE="marvin-${TAG}.tar.gz"
+          set -euo pipefail
+          VERSION="${{ steps.version.outputs.version }}"
+          ARCHIVE="marvin-${VERSION}.tar.gz"
           tar -czf "$ARCHIVE" \
             --exclude='node_modules' \
             --exclude='.git' \
             --exclude='*.test.ts' \
             --exclude='*.mock.ts' \
             .
+          echo "ARCHIVE=$ARCHIVE" >> "$GITHUB_ENV"
 
+      # the tag points at the pushed commit; only the uploaded archive carries
+      # the computed patch, which is why install.sh/updater fetch that asset
       - name: Create GitHub Release
         run: |
-          TAG="${{ github.ref_name }}"
-          ARCHIVE="marvin-${TAG}.tar.gz"
-          gh release create "$TAG" \
-            "$ARCHIVE" \
-            --title "$TAG" \
-            --generate-notes
+          set -euo pipefail
+          VERSION="${{ steps.version.outputs.version }}"
+          PREV="${{ steps.previous.outputs.previous }}"
+          NOTES=(--generate-notes)
+          if [ -n "$PREV" ]; then
+            NOTES+=(--notes-start-tag "$PREV")
+          fi
+          gh release create "$VERSION" "$ARCHIVE" \
+            --title "$VERSION" \
+            --target "$GITHUB_SHA" \
+            "${NOTES[@]}"
+
+      # keep only the 5 highest versions (and their tags)
+      - name: Prune old releases
+        run: |
+          set -euo pipefail
+          TAGS="$(gh release list --limit 100 --json tagName --jq '.[].tagName' \
+            | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' || true)"
+          echo "$TAGS" | sort -Vr | tail -n +6 | while read -r TAG; do
+            [ -z "$TAG" ] && continue
+            echo "deleting old release $TAG"
+            gh release delete "$TAG" --yes --cleanup-tag
+          done

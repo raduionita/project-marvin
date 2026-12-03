@@ -7,7 +7,7 @@ test('engineReload tool metadata', () => {
   const engine = new Engine();
   const tool = new EngineReloadTool(engine);
   expect(tool.meta.function.name).toBe('engine_reload');
-  expect(tool.meta.group).toBe('marvin');
+  expect(tool.meta.group).toBe('engine');
 });
 
 test('engineReload schedules a delayed drop+exec and is single-flight', async () => {

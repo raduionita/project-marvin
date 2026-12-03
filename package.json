@@ -1,11 +1,12 @@
 {
   "name": "marvin",
-  "version": "0.9.40",
+  "version": "1.0.0",
   "description": "mArvIn - your AI sidekick",
   "keywords": [
     "marvin",
     "ai",
-    "ai sidekick"
+    "ai sidekick",
+    "assistant"
   ],
   "author": "Radu Ionita",
   "license": "ISC",

@@ -1,0 +1,617 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Marvin 1.0 — Slack message samples</title>
+<style>
+  :root {
+    --bg: #1a1d21;
+    --panel: #222529;
+    --panel-2: #1f2225;
+    --border: #3b3d42;
+    --border-soft: #2c2f33;
+    --text: #d1d2d3;
+    --muted: #9a9c9e;
+    --accent: #1d9bd1;
+    --green: #2eb67d;
+    --red: #e01e5a;
+    --yellow: #ecb22e;
+    --code: #17191c;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    padding: 40px 20px 80px;
+    background: #0f1114;
+    color: var(--text);
+    font-family: "Slack-Lato", "Lato", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 15px;
+    line-height: 1.55;
+  }
+
+  .page { max-width: 860px; margin: 0 auto; }
+
+  .page-title {
+    font-size: 24px;
+    font-weight: 800;
+    color: #fff;
+    margin: 0 0 6px;
+  }
+
+  .page-sub {
+    color: var(--muted);
+    margin: 0 0 28px;
+    font-size: 14px;
+    max-width: 700px;
+  }
+
+  .note {
+    border-left: 3px solid var(--yellow);
+    background: rgba(236, 178, 46, .08);
+    color: #d9c58d;
+    padding: 10px 14px;
+    border-radius: 0 6px 6px 0;
+    font-size: 13px;
+    margin: 0 0 28px;
+  }
+
+  .sample {
+    margin: 0 0 38px;
+  }
+
+  .sample h2 {
+    font-size: 13px;
+    text-transform: uppercase;
+    letter-spacing: .08em;
+    color: var(--muted);
+    margin: 0 0 10px;
+    font-weight: 700;
+  }
+
+  .sample .caption {
+    color: var(--muted);
+    font-size: 13px;
+    margin: -4px 0 12px;
+  }
+
+  /* Slack window chrome */
+  .window {
+    background: var(--bg);
+    border: 1px solid var(--border-soft);
+    border-radius: 10px;
+    overflow: hidden;
+    box-shadow: 0 18px 50px rgba(0, 0, 0, .45);
+  }
+
+  .window-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 11px 16px;
+    border-bottom: 1px solid var(--border-soft);
+    background: #16181b;
+  }
+
+  .window-bar .hash {
+    color: var(--muted);
+    font-weight: 700;
+  }
+
+  .window-bar .name {
+    font-weight: 800;
+    color: #fff;
+  }
+
+  .window-bar .topic {
+    color: var(--muted);
+    font-size: 13px;
+    margin-left: 8px;
+    padding-left: 12px;
+    border-left: 1px solid var(--border);
+  }
+
+  .messages { padding: 18px 18px 22px; }
+
+  .message {
+    display: flex;
+    gap: 10px;
+    padding: 8px 6px;
+    border-radius: 6px;
+  }
+
+  .avatar {
+    flex: 0 0 36px;
+    width: 36px;
+    height: 36px;
+    border-radius: 8px;
+    background: linear-gradient(135deg, #4a154b, #611f69);
+    color: #fff;
+    font-weight: 800;
+    font-size: 13px;
+    display: grid;
+    place-items: center;
+    letter-spacing: .02em;
+  }
+
+  .body { min-width: 0; flex: 1; }
+
+  .meta {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    margin-bottom: 5px;
+  }
+
+  .meta .author { font-weight: 800; color: #fff; font-size: 14px; }
+  .meta .app { color: var(--muted); font-size: 11px; background: #2c2f33; border-radius: 3px; padding: 0 4px; }
+  .meta .time { color: var(--muted); font-size: 12px; }
+
+  /* the card itself */
+  .task-card {
+    border: 1px solid var(--border);
+    background: var(--panel);
+    border-radius: 8px;
+    padding: 12px 14px;
+    margin-bottom: 6px;
+  }
+
+  .task-card .head {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+
+  .task-card .title {
+    font-weight: 800;
+    color: #fff;
+    font-size: 14px;
+  }
+
+  .status {
+    width: 18px;
+    height: 18px;
+    flex: 0 0 18px;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+  }
+
+  .status svg { display: block; }
+
+  .status.progress { border: 2px solid rgba(29, 155, 209, .28); border-top-color: var(--accent); animation: spin 1s linear infinite; }
+  .status.complete { background: var(--green); }
+  .status.error { background: var(--red); }
+
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) {
+    .status.progress { animation: none; border-top-color: var(--accent); }
+  }
+
+  .card-section {
+    margin-top: 9px;
+    padding-top: 9px;
+    border-top: 1px solid var(--border-soft);
+    color: #c6c8ca;
+    font-size: 14px;
+  }
+
+  .card-section .value {
+    display: block;
+    white-space: pre-wrap;
+  }
+
+  .card-section .label {
+    display: block;
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: .09em;
+    color: var(--muted);
+    margin-bottom: 4px;
+  }
+
+  .card-section.prompt { color: #b7b9bb; }
+
+  .footer {
+    color: var(--muted);
+    font-size: 12px;
+    margin: 2px 0 0 2px;
+  }
+
+  .footer code, .card-section code {
+    background: rgba(255, 255, 255, .07);
+    border-radius: 3px;
+    padding: 1px 4px;
+    font-family: "SFMono-Regular", Menlo, Consolas, monospace;
+    font-size: .92em;
+    color: #e8e8e8;
+  }
+
+  /* update arrow between two versions of the same card */
+  .update-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 4px 6px 10px 52px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+
+  .update-row .line { flex: 1; height: 1px; background: var(--border-soft); }
+
+  .update-row code {
+    background: #2c2f33;
+    padding: 2px 6px;
+    border-radius: 4px;
+    font-family: "SFMono-Regular", Menlo, Consolas, monospace;
+    font-size: 11px;
+    color: #b9bbbd;
+  }
+
+  .markdown-msg {
+    border-left: 3px solid #3b3d42;
+    padding: 2px 0 2px 12px;
+    color: #c6c8ca;
+  }
+
+  .markdown-msg h3 {
+    color: #fff;
+    font-size: 15px;
+    margin: 0 0 8px;
+  }
+
+  .markdown-msg p { margin: 0 0 8px; }
+
+  .divider { border: 0; border-top: 1px solid var(--border); margin: 10px 0; }
+
+  .mono {
+    background: var(--code);
+    border: 1px solid var(--border-soft);
+    border-radius: 6px;
+    padding: 10px 12px;
+    font-family: "SFMono-Regular", Menlo, Consolas, monospace;
+    font-size: 12.5px;
+    color: #cfd1d2;
+    white-space: pre-wrap;
+  }
+
+  .split-note {
+    display: inline-block;
+    margin: 6px 0 0 52px;
+    font-size: 12px;
+    color: var(--muted);
+    border: 1px dashed var(--border);
+    border-radius: 20px;
+    padding: 2px 10px;
+  }
+
+  .pill-row { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0 0 52px; }
+  .pill { font-size: 11px; color: var(--muted); border: 1px solid var(--border); border-radius: 20px; padding: 2px 9px; }
+  .pill b { color: #d6d8da; font-weight: 700; }
+
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; margin: 0 0 26px; font-size: 12px; color: var(--muted); }
+  .legend span { display: inline-flex; gap: 6px; align-items: center; }
+
+  @media (max-width: 640px) {
+    body { padding: 22px 12px 60px; }
+    .messages { padding: 14px 10px 18px; }
+    .avatar { display: none; }
+    .update-row, .pill-row, .split-note { margin-left: 0; padding-left: 6px; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <h1 class="page-title">Marvin 1.0 — Slack messages</h1>
+  <p class="page-sub">
+    Visual approximation of what the redesigned channel posts in Slack. The
+    card *chrome* (icon, spacing, hover, status animation) is drawn by Slack
+    from the <code>task_card</code> block; the text, status and footer are
+    exactly what <code>src/channels/slack.ts</code> sends.
+  </p>
+
+  <div class="note">
+    One action = one card. The card is posted as <code>in_progress</code> and
+    then edited in place with <code>chat.update</code> — no ack post, no body
+    post, no footer post. Answers longer than 2500 characters fall back to
+    markdown. Scheduled results skip the progress phase.
+  </div>
+
+  <div class="legend">
+    <span>&#9679; <b>in_progress</b> prompt shown as details</span>
+    <span>&#10003; <b>complete</b> answer shown as output</span>
+    <span>&#10005; <b>error</b> failure shown as output</span>
+    <span>&#8226; footer: agent · model · usage</span>
+  </div>
+
+  <!-- 1 -->
+  <section class="sample">
+    <h2>1 · Mention — working, then finished</h2>
+    <p class="caption">Same message, edited by <code>chat.update</code> after the AI loop returns.</p>
+
+    <div class="window">
+      <div class="window-bar">
+        <span class="hash">#</span><span class="name">engineering</span>
+        <span class="topic">deploys, alerts, and Marvin</span>
+      </div>
+      <div class="messages">
+
+        <div class="message">
+          <div class="avatar">M</div>
+          <div class="body">
+            <div class="meta">
+              <span class="author">Marvin</span><span class="app">APP</span>
+              <span class="time">9:41 AM</span>
+            </div>
+            <div class="task-card">
+              <div class="head">
+                <span class="status progress" aria-label="in progress"></span>
+                <span class="title">marvin is working…</span>
+              </div>
+              <div class="card-section prompt">
+                <span class="label">Details</span><span class="value">&lt;@U12345678&gt; summarize today's deploy failures and suggest a fix</span>
+              </div>
+            </div>
+            <div class="footer">Thread: <code>#engineering</code> › deploy review</div>
+          </div>
+        </div>
+
+        <div class="update-row">
+          <span class="line"></span>
+          <code>chat.update</code>
+          <span class="line"></span>
+        </div>
+
+        <div class="message">
+          <div class="avatar">M</div>
+          <div class="body">
+            <div class="meta">
+              <span class="author">Marvin</span><span class="app">APP</span>
+              <span class="time">9:41 AM · edited</span>
+            </div>
+            <div class="task-card">
+              <div class="head">
+                <span class="status complete" aria-label="complete">
+                  <svg width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="M1.5 5.2 4 7.6 8.6 2.4" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </span>
+                <span class="title">marvin finished</span>
+              </div>
+              <div class="card-section">
+                <span class="label">Output</span><span class="value">Three deploys failed today, all on the payments service:
+
+• 09:12 — timeout calling the ledger API
+• 11:40 — OOM after the batch job change
+• 16:05 — timeout again, same ledger call
+
+Suggested fix: raise the ledger client timeout to 8s and cap the batch job at 500 rows.</span>
+              </div>
+            </div>
+            <div class="footer"><b>Agent</b>: <code>marvin</code> · <b>Model</b>: <code>deepseek-chat</code> · <b>Usage</b>: <code>1284</code></div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+
+    <div class="pill-row">
+      <span class="pill"><b>task_id</b> slack-C123-1700000000.001</span>
+      <span class="pill"><b>status</b> in_progress → complete</span>
+      <span class="pill"><b>details</b> dropped on update</span>
+    </div>
+  </section>
+
+  <!-- 2 -->
+  <section class="sample">
+    <h2>2 · Failure</h2>
+    <p class="caption">The same card with <code>status: "error"</code>; the error message is the output.</p>
+
+    <div class="window">
+      <div class="window-bar">
+        <span class="hash">#</span><span class="name">engineering</span>
+        <span class="topic">deploys, alerts, and Marvin</span>
+      </div>
+      <div class="messages">
+        <div class="message">
+          <div class="avatar">M</div>
+          <div class="body">
+            <div class="meta">
+              <span class="author">Marvin</span><span class="app">APP</span>
+              <span class="time">10:02 AM</span>
+            </div>
+            <div class="task-card">
+              <div class="head">
+                <span class="status error" aria-label="error">
+                  <svg width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="M2.2 2.2 7.8 7.8M7.8 2.2 2.2 7.8" stroke="#fff" stroke-width="1.7" stroke-linecap="round"/></svg>
+                </span>
+                <span class="title">marvin could not finish</span>
+              </div>
+              <div class="card-section">
+                <span class="label">Output</span><span class="value">(AI loop error: model returned 529 overloaded)</span>
+              </div>
+            </div>
+            <div class="footer"><b>Agent</b>: <code>marvin</code> · <b>Model</b>: <code>deepseek-chat</code> · <b>Usage</b>: <code>(none)</code></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3 -->
+  <section class="sample">
+    <h2>3 · Long answer — markdown fallback</h2>
+    <p class="caption">Over 2500 chars (or a rejected card update): the answer is posted as chunked <code>markdown</code> blocks, first chunk behind a divider.</p>
+
+    <div class="window">
+      <div class="window-bar">
+        <span class="hash">#</span><span class="name">engineering</span>
+        <span class="topic">deploys, alerts, and Marvin</span>
+      </div>
+      <div class="messages">
+        <div class="message">
+          <div class="avatar">M</div>
+          <div class="body">
+            <div class="meta">
+              <span class="author">Marvin</span><span class="app">APP</span>
+              <span class="time">11:15 AM</span>
+            </div>
+            <div class="markdown-msg">
+              <hr class="divider">
+              <h3>Deployment review — week 49</h3>
+              <p>Three deploys failed today, all on the payments service. The ledger client timeout is the common thread…</p>
+              <p><b>What changed:</b> batch size doubled on Tuesday without a matching timeout increase.</p>
+            </div>
+            <div class="split-note">chunk 1 · threaded reply continues below</div>
+          </div>
+        </div>
+
+        <div class="message">
+          <div class="avatar">M</div>
+          <div class="body">
+            <div class="meta">
+              <span class="author">Marvin</span><span class="app">APP</span>
+              <span class="time">11:15 AM</span>
+            </div>
+            <div class="markdown-msg">
+              <p>… the rest of the review, split on a paragraph boundary.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="message">
+          <div class="avatar">M</div>
+          <div class="body">
+            <div class="meta">
+              <span class="author">Marvin</span><span class="app">APP</span>
+              <span class="time">11:15 AM</span>
+            </div>
+            <div class="markdown-msg">
+              <hr class="divider">
+              <div class="footer"><b>Agent</b>: <code>marvin</code> · <b>Model</b>: <code>deepseek-chat</code> · <b>Usage</b>: <code>9182</code></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4 -->
+  <section class="sample">
+    <h2>4 · Scheduled task result</h2>
+    <p class="caption">Posted straight to <code>complete</code>, with the model in details. No spinner, no thread unless configured.</p>
+
+    <div class="window">
+      <div class="window-bar">
+        <span class="hash">#</span><span class="name">ops-digest</span>
+        <span class="topic">scheduled results</span>
+      </div>
+      <div class="messages">
+        <div class="message">
+          <div class="avatar">M</div>
+          <div class="body">
+            <div class="meta">
+              <span class="author">Marvin</span><span class="app">APP</span>
+              <span class="time">7:00 AM</span>
+            </div>
+            <div class="task-card">
+              <div class="head">
+                <span class="status complete" aria-label="complete">
+                  <svg width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="M1.5 5.2 4 7.6 8.6 2.4" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </span>
+                <span class="title">marvin finished a task</span>
+              </div>
+              <div class="card-section prompt">
+                <span class="label">Details</span><span class="value">Model: deepseek-chat</span>
+              </div>
+              <div class="card-section">
+                <span class="label">Output</span><span class="value">Weekly digest: 14 PRs merged, 3 open, 1 blocked (payments ledger timeout).</span>
+              </div>
+            </div>
+            <div class="footer"><b>Agent</b>: <code>marvin</code> · <b>Model</b>: <code>deepseek-chat</code> · <b>Usage</b>: <code>640</code></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5 -->
+  <section class="sample">
+    <h2>5 · Owner notices</h2>
+    <p class="caption">Sent by <code>Engine.notifyOwner()</code> to <code>settings.owner.slack</code>. Plain text, no card.</p>
+
+    <div class="window">
+      <div class="window-bar">
+        <span class="name">Marvin</span>
+        <span class="topic">direct message</span>
+      </div>
+      <div class="messages">
+        <div class="message">
+          <div class="avatar">M</div>
+          <div class="body">
+            <div class="meta"><span class="author">Marvin</span><span class="app">APP</span><span class="time">8:00 AM</span></div>
+            <div>Marvin v1.0.0 is online — 2 agent(s), 4 task(s).</div>
+          </div>
+        </div>
+        <div class="message">
+          <div class="avatar">M</div>
+          <div class="body">
+            <div class="meta"><span class="author">Marvin</span><span class="app">APP</span><span class="time">9:00 AM</span></div>
+            <div>Marvin v1.0.3 is available (current 1.0.2, auto-update skipped (source checkout)).</div>
+          </div>
+        </div>
+        <div class="message">
+          <div class="avatar">M</div>
+          <div class="body">
+            <div class="meta"><span class="author">Marvin</span><span class="app">APP</span><span class="time">9:00 AM</span></div>
+            <div>Marvin v1.0.3 is installing and will restart shortly.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 6 -->
+  <section class="sample">
+    <h2>6 · Slash commands</h2>
+    <p class="caption">Captured CLI output, posted via the markdown path. No agent attached, so never a card.</p>
+
+    <div class="window">
+      <div class="window-bar">
+        <span class="hash">#</span><span class="name">ops</span>
+        <span class="topic">/marvin</span>
+      </div>
+      <div class="messages">
+        <div class="message">
+          <div class="avatar">M</div>
+          <div class="body">
+            <div class="meta"><span class="author">Marvin</span><span class="app">APP</span><span class="time">12:03 PM</span></div>
+            <div class="mono">tasks paused (run "marvin resume" to continue)</div>
+          </div>
+        </div>
+        <div class="message">
+          <div class="avatar">M</div>
+          <div class="body">
+            <div class="meta"><span class="author">Marvin</span><span class="app">APP</span><span class="time">12:05 PM</span></div>
+            <div class="mono">marvin v1.0.0 (exec, paused), 4 task(s).</div>
+          </div>
+        </div>
+        <div class="message">
+          <div class="avatar">M</div>
+          <div class="body">
+            <div class="meta"><span class="author">Marvin</span><span class="app">APP</span><span class="time">12:06 PM</span></div>
+            <div class="mono">tasks resumed</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <p class="page-sub" style="margin-top:6px">
+    Text version and raw block payloads: <code>doc/samples/slack-messages.md</code>.
+  </p>
+
+</div>
+</body>
+</html>

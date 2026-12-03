@@ -7,7 +7,7 @@ import logger from '../logger.js';
 export default class EngineReloadTool extends Tool {
   public meta: ToolMeta = {
     type: 'function',
-    group: 'marvin',
+    group: 'engine',
     function: {
       name: 'engine_reload',
       description: `Reload the engine (drop + exec) in ${constants.RELOAD_DEFER_MS / 1000}s.`,

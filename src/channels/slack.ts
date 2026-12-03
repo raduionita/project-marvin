@@ -1,5 +1,7 @@
+import { join } from 'path';
+import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { SocketModeClient, LogLevel } from '@slack/socket-mode';
-import { WebClient, ChatPostMessageArguments, ChatPostMessageResponse, ViewsPublishResponse,ViewsOpenArguments, ViewsOpenResponse, ViewsUpdateArguments, ViewsPublishArguments} from '@slack/web-api';
+import { WebClient, ChatUpdateArguments, ChatUpdateResponse, ChatPostMessageArguments, ChatPostMessageResponse, ViewsPublishResponse,ViewsOpenArguments, ViewsOpenResponse, ViewsUpdateArguments, ViewsPublishArguments} from '@slack/web-api';
 import { Channel, Message, ChannelMeta } from '../types.js';
 import { Agent } from '../agent.js';
 import type Engine from '../engine.js';
@@ -37,6 +39,7 @@ export interface ISocketModeClient {
 export interface IWebClient {
   chat: {
     postMessage: (args: ChatPostMessageArguments) => Promise<ChatPostMessageResponse>;
+    update: (args: ChatUpdateArguments) => Promise<ChatUpdateResponse>;
   };
   views?: {
     publish: (args: ViewsPublishArguments) => Promise<ViewsPublishResponse>;
@@ -65,6 +68,13 @@ export default class SlackChannel extends Channel {
 
   // the bot's user id, used to strip only the bot's own mention from messages
   protected botId: string = '';
+
+  // the bot's actor id (Slack's "B..." bot_id), used to recognize its own posts
+  protected botActorId: string = '';
+
+  // the DM channel where operational notices are posted (the app's own
+  // conversation with a user); learned from Slack events and persisted locally
+  protected noticeChannel: string = '';
 
   async load() {
     try {
@@ -103,6 +113,12 @@ export default class SlackChannel extends Channel {
       this.socketClient = this.newSocketClient(appToken);
 
       this.botId = auth.user_id;
+      this.botActorId = typeof auth.bot_id === 'string' ? auth.bot_id : '';
+
+      // the bot's DM channel is the target for operational notices; discovery
+      // is best-effort and never blocks startup (missing im:read is fine)
+      this.noticeChannel = this.readNoticeChannel();
+      await this.resolveNoticeChannel();
 
       this.socketClient.on('error', this.onError.bind(this));
       this.socketClient.on('connecting', this.onConnecting.bind(this));
@@ -130,6 +146,95 @@ export default class SlackChannel extends Channel {
       await this.socketClient.disconnect();
       logger.debug('[SlackChannel.drop]','channel slack dropped');
     }
+  }
+
+  // internal notice target: ~/.marvin/notify.json (not user configuration)
+  protected readNoticeChannel(): string {
+    try {
+      const file = join(this.engine.work, 'notify.json');
+      if (!existsSync(file)) return '';
+      const data = JSON.parse(readFileSync(file, 'utf8')) as { slack?: unknown };
+      return typeof data.slack === 'string' ? data.slack : '';
+    } catch (err) {
+      logger.warn('[SlackChannel.readNoticeChannel]', 'failed to read notify.json:', (err as Error).message);
+      return '';
+    }
+  }
+
+  protected saveNoticeChannel(channel: string): void {
+    this.noticeChannel = channel;
+    try {
+      writeFileSync(join(this.engine.work, 'notify.json'), JSON.stringify({ slack: channel }, null, 2) + '\n');
+    } catch (err) {
+      logger.warn('[SlackChannel.saveNoticeChannel]', 'failed to write notify.json:', (err as Error).message);
+    }
+  }
+
+  // find the bot's own DM channel: persisted id first, otherwise a single
+  // existing IM conversation (requires im:read, optional after the first DM)
+  protected async resolveNoticeChannel(): Promise<string> {
+    if (this.noticeChannel) return this.noticeChannel;
+
+    const persisted = this.readNoticeChannel();
+    if (persisted) {
+      this.noticeChannel = persisted;
+      return persisted;
+    }
+
+    try {
+      const response = await this.webClient.conversations.list({
+        types: 'im',
+        limit: 200,
+        exclude_archived: true,
+      });
+
+      if (!response || !response.ok) {
+        logger.debug('[SlackChannel.resolveNoticeChannel]', 'cannot list DMs:', response?.error || 'unknown error');
+        return '';
+      }
+
+      const ims = (response.channels || []).filter((channel: any) =>
+        channel && channel.id && !channel.is_user_deleted && (channel.is_im || channel.user)
+      );
+
+      if (ims.length === 1) {
+        this.saveNoticeChannel(ims[0].id);
+        logger.debug('[SlackChannel.resolveNoticeChannel]', `using DM ${ims[0].id}`);
+        return ims[0].id;
+      }
+
+      if (ims.length > 1) {
+        logger.debug('[SlackChannel.resolveNoticeChannel]', `multiple DMs (${ims.length}) and no saved notice target; message Marvin directly to set one`);
+      } else {
+        logger.debug('[SlackChannel.resolveNoticeChannel]', 'no DM channel found; message Marvin directly to set one');
+      }
+    } catch (err) {
+      logger.debug('[SlackChannel.resolveNoticeChannel]', 'error:', (err as Error).message);
+    }
+
+    return '';
+  }
+
+  // operational notice (startup, update availability, ...) in the app's DM
+  public async notify(text: string): Promise<boolean> {
+    if (!this.webClient) {
+      logger.warn('[SlackChannel.notify]', 'not attached, skipping notice');
+      return false;
+    }
+
+    const channel = await this.resolveNoticeChannel();
+    if (!channel) {
+      logger.warn('[SlackChannel.notify]', 'no DM channel available, skipping notice');
+      return false;
+    }
+
+    const reply = await this.sendMessage({ role: 'assistant', content: text, group: channel, thread: undefined });
+    if (!reply.ok) {
+      logger.warn('[SlackChannel.notify]', 'notice failed:', reply.error);
+      return false;
+    }
+
+    return true;
   }
 
   async info() : Promise<{ groups: { [key: string]: string } }> {
@@ -217,6 +322,80 @@ export default class SlackChannel extends Channel {
     return last!;
   }
 
+  // rich_text wrapper for task card details/output
+  protected static richText(text: string) {
+    return {
+      type: 'rich_text',
+      elements: [
+        { type: 'rich_text_section', elements: [{ type: 'text', text }] },
+      ],
+    };
+  }
+
+  // one task card + a compact context footer, instead of three markdown posts
+  protected static cardBlocks(options: { taskId: string; title: string; status: string; details?: string; output?: string; footer?: string }) {
+    const blocks: any[] = [
+      {
+        type: 'task_card',
+        task_id: options.taskId,
+        title: { type: 'plain_text', text: options.title },
+        status: options.status,
+        ...(options.details ? { details: SlackChannel.richText(options.details) } : {}),
+        ...(options.output ? { output: SlackChannel.richText(options.output) } : {}),
+      },
+    ];
+
+    if (options.footer) {
+      blocks.push({
+        type: 'context',
+        elements: [{ type: 'mrkdwn', text: options.footer }],
+      });
+    }
+
+    return blocks;
+  }
+
+  // post a task card; returns ok:false so callers can fall back to markdown
+  protected async postCard(channel: string, thread: string | undefined, blocks: any[], text: string): Promise<SlackResponse> {
+    try {
+      const response = await this.webClient.chat.postMessage({
+        channel,
+        thread_ts: thread || undefined,
+        text,
+        blocks,
+      });
+
+      if (!response.ok) {
+        return { ts: '', ok: false, error: response.error, message: response.error };
+      }
+
+      return {
+        ts: response.ts || response.message?.ts || '',
+        ok: true,
+        error: '',
+        channel: response.channel || channel,
+      };
+    } catch (err) {
+      logger.warn('[SlackChannel.postCard]', 'failed to post task card:', (err as Error).message);
+      return { ts: '', ok: false, error: (err as Error).message, message: '(task card failed)' };
+    }
+  }
+
+  // update the progress card in place (complete/error)
+  protected async updateCard(channel: string, ts: string, blocks: any[], text: string): Promise<boolean> {
+    try {
+      const response = await this.webClient.chat.update({ channel, ts, text, blocks });
+      return !!response.ok;
+    } catch (err) {
+      logger.warn('[SlackChannel.updateCard]', 'failed to update task card:', (err as Error).message);
+      return false;
+    }
+  }
+
+  protected static cardFooter(agentId: string, modelId: string | undefined, usage: number | undefined): string {
+    return `*Agent*: \`${agentId || '(none)'}\` · *Model*: \`${modelId || '(none)'}\` · *Usage*: \`${usage || '(none)'}\``;
+  }
+
   public async sendMessage(message: Message) : Promise<SlackResponse> {
     try {
       logger.info('[SlackChannel.sendMessage]', `group=${message.group || '(none)'} thread=${message.thread || '(none)'}`);
@@ -230,6 +409,23 @@ export default class SlackChannel extends Channel {
       if (!message.group) {
         logger.warn('[SlackChannel.sendMessage]', 'no channel, skipping submit');
         return { ts: '', ok: false, error: 'no channel provided', message: '(no channel)' };
+      }
+
+      // task results are rendered as one completed card (short answers only;
+      // long articles keep the chunked markdown path below)
+      if (message.agent && message.content && message.content.length <= constants.SLACK_CARD_MAX_CHARS) {
+        const blocks = SlackChannel.cardBlocks({
+          taskId: `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          title: `${message.agent} finished a task`,
+          status: 'complete',
+          details: message.model ? `Model: ${message.model}` : undefined,
+          output: message.content,
+          footer: SlackChannel.cardFooter(message.agent, message.model, message.usage),
+        });
+
+        const card = await this.postCard(message.group, message.thread, blocks, `${message.agent} finished a task`);
+        if (card.ok) return { ...card, message: '(task card)' };
+        logger.warn('[SlackChannel.sendMessage]', 'task card rejected, falling back to markdown');
       }
 
       // long articles are split into several posts; chunk 1 continues the
@@ -290,6 +486,13 @@ export default class SlackChannel extends Channel {
 
   // handles both app_mention events and DM messages (via onSocketMessage)
   protected async onMessage({ event, body, ack }: HandlerParams) {
+    // never feed a bot/app post (including our own notices) back into the AI
+    // loop: Slack can echo chat.postMessage events as "message" events
+    if (this.isBotMessage(event)) {
+      logger.debug('[SlackChannel.onMessage]', 'ignoring bot message');
+      return await ack({ text: '(ignored)' });
+    }
+
     const thread = event.thread_ts || event.ts || event.event_ts;
     try {
       logger.info('[SlackChannel.onMessage]', `group=${event.channel}, thread=${thread}`); // , 'body=', JSON.stringify(body), 'event=', JSON.stringify(event));
@@ -319,10 +522,20 @@ export default class SlackChannel extends Channel {
 
       logger.debug('[SlackChannel.onMessage]', `processing agent=${agentId} "${text.slice(0, 64)}"`);
 
-      const header = constants.ACK_MESSAGES[Math.floor(Math.random() * constants.ACK_MESSAGES.length)] || `${agentId} is thinking...`;
-      const head = await this.sendMessage({ role: 'assistant', content: header, group: event.channel, thread});
-      if (!head.ok) {
-        logger.warn('[SlackChannel.onMessage]', 'failed to post header:', head.error, head.message);
+      // one progress card instead of an ack post + body + footer
+      const taskId = `slack-${event.channel}-${thread || Date.now()}`;
+      const working = await this.postCard(event.channel, thread, SlackChannel.cardBlocks({
+        taskId,
+        title: `${agentId} is working…`,
+        status: 'in_progress',
+        details: text.slice(0, 500),
+      }), `${agentId} is working…`);
+
+      if (!working.ok) {
+        logger.warn('[SlackChannel.onMessage]', 'progress card unavailable, using markdown:', working.error);
+        const header = constants.ACK_MESSAGES[Math.floor(Math.random() * constants.ACK_MESSAGES.length)] || `${agentId} is thinking...`;
+        const head = await this.sendMessage({ role: 'assistant', content: header, group: event.channel, thread});
+        if (!head.ok) logger.warn('[SlackChannel.onMessage]', 'failed to post header:', head.error, head.message);
       }
 
       // ! process through Marvin's AI loop (executes model calls + tool execution)
@@ -332,21 +545,26 @@ export default class SlackChannel extends Channel {
         result.content = `(AI loop error: ${result.error})`;
       }
 
-      // ! reply to user // send the result to the user
-      const body = await this.sendMessage({ role: 'assistant', content: result.content || '(no response)', group: event.channel, thread});
-      if (!body.ok) {
-        logger.warn('[SlackChannel.onMessage]', 'failed to post respose:', body.error, body.message);
+      const footer = SlackChannel.cardFooter(agentId, modelId, result.usage);
+      const content = result.content || '(no response)';
+
+      if (working.ok) {
+        const updated = await this.updateCard(event.channel, working.ts, SlackChannel.cardBlocks({
+          taskId,
+          title: result.error ? `${agentId} could not finish` : `${agentId} finished`,
+          status: result.error ? 'error' : 'complete',
+          output: content.length <= constants.SLACK_CARD_MAX_CHARS ? content : undefined,
+          footer,
+        }), result.error ? `${agentId} could not finish` : `${agentId} finished`);
+
+        // long answers (or a rejected update) use the chunked markdown path
+        if (updated && content.length <= constants.SLACK_CARD_MAX_CHARS) return;
       }
 
-      // message footer
-      const footer = '**Agent**: `'   + (agentId  || '(none)') + '`\n' +
-                     '**Model**: `'   + (modelId  || '(none)') + '`\n' +
-                     '**Channel**: `' + (event.channel  || '(none)') + '`\n' +
-                     '**Thread**: `'  + (thread || '(none)') + '`\n' + 
-                     '**Usage**: `'   + (result.usage  || '(none)') + '`\n';
-      const foot = await this.sendMessage({ role: 'assistant', content: footer, group: event.channel, thread});
-      if (!foot.ok) {
-        logger.warn('[SlackChannel.onMessage]', 'failed to post footer:', foot.error, foot.message);
+      // ! reply to user // send the result to the user
+      const body = await this.sendMessage({ role: 'assistant', content: `${content}\n\n---\n${footer}`, group: event.channel, thread});
+      if (!body.ok) {
+        logger.warn('[SlackChannel.onMessage]', 'failed to post respose:', body.error, body.message);
       }
     } catch (error) {
       logger.error('[SlackChannel.onMessage]', error);
@@ -394,13 +612,25 @@ export default class SlackChannel extends Channel {
     }
   }
 
+  // true for our own bot posts and any other bot/app message. operational
+  // notices are posted with chat.postMessage; if Slack echoes that event we
+  // must discard it instead of running it through the AI loop again
+  protected isBotMessage(event: { [key: string]: any }): boolean {
+    const isSelf = (!!this.botId && event.user === this.botId)
+      || (!!this.botActorId && event.bot_id === this.botActorId);
+    return isSelf || event.subtype === 'bot_message' || !!event.bot_id;
+  }
+
   // route SocketMode "message" events: DM messages reach onMessage,
   // everything else (bot's own messages, channel messages) is acknowledged & ignored
   protected async onSocketMessage({ event, body, ack }: HandlerParams) {
     try {
-      const isBotOwn = event.subtype === 'bot_message' || !!event.bot_id;
-      if (event.channel_type !== 'im' || isBotOwn) {
+      if (event.channel_type !== 'im' || this.isBotMessage(event)) {
         return await ack({ text: '(ignored)' });
+      }
+      // remember where the user talks to Marvin so notices can go there
+      if (event.channel && event.channel !== this.noticeChannel) {
+        this.saveNoticeChannel(event.channel);
       }
       await this.onMessage({ event, body, ack });
     } catch (error) {

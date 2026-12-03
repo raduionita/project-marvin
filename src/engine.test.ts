@@ -1236,3 +1236,150 @@ test('cache: the tool list is identical on every request of a run and its fork',
     cleanup(engine);
   }
 });
+
+test('pause clears task timers and resume re-arms them', async () => {
+  const engine = buildEngine();
+  engine.state = 'exec';
+  engine.tasks['one'] = { id: 'one', enabled: true, type: 'task', schedule: 60_000, timeout: null } as Task;
+  engine.tasks['two'] = { id: 'two', enabled: true, type: 'task', schedule: 60_000, timeout: null } as Task;
+
+  for (const task of Object.values(engine.tasks)) {
+    task.timeout = setTimeout(() => {}, 60_000);
+  }
+
+  expect(engine.pause()).toBe(true);
+  expect(engine.paused).toBe(true);
+  expect(Object.values(engine.tasks).every(task => task.timeout === null)).toBe(true);
+
+  // a paused engine does not start a scheduled run
+  const task = engine.tasks['one']!;
+  task.running = true;
+  await engine.execTask('one');
+  expect(task.running).toBe(true); // untouched by the skipped run
+
+  expect(engine.resume()).toBe(true);
+  expect(engine.paused).toBe(false);
+  expect(Object.values(engine.tasks).every(task => task.timeout !== null)).toBe(true);
+
+  for (const task of Object.values(engine.tasks)) clearTimeout(task.timeout!);
+  expect(engine.pause()).toBe(true);
+  expect(engine.resume()).toBe(true);
+  for (const task of Object.values(engine.tasks)) clearTimeout(task.timeout!);
+});
+
+test('loadTasks creates the hourly update task only when autoUpdate is enabled', async () => {
+  const engine = buildEngine();
+  engine.isTest = false;
+  engine.agents['marvin'] = new Agent(engine, {
+    id: 'marvin', enabled: true, identity: '', channels: {}, model: {} as never,
+  });
+
+  engine.config.settings.autoUpdate = true;
+  await engine.loadTasks();
+  expect(engine.tasks['update']).toBeDefined();
+  expect(engine.tasks['update']!.type).toBe('update');
+  expect(engine.tasks['update']!.schedule).toBe(constants.UPDATE_CHECK_MS);
+
+  engine.tasks = {};
+  engine.config.settings.autoUpdate = false;
+  await engine.loadTasks();
+  expect(engine.tasks['update']).toBeUndefined();
+});
+
+test('execUpdateCheck notifies the owner once per new version', async () => {
+  const engine = buildEngine();
+  engine.state = 'exec';
+  engine.tasks['update'] = { id: 'update', enabled: true, type: 'update', schedule: 3_600_000, timeout: null } as Task;
+
+  const messages: string[] = [];
+  engine.channels['slack'] = {
+    notify: async (text: string) => {
+      messages.push(text);
+      return true;
+    },
+  } as never;
+
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => ({
+    ok: true,
+    status: 200,
+    statusText: 'OK',
+    json: async () => ({ tag_name: 'v99.0.0', tarball_url: 'https://example.test/tarball' }),
+  })) as never;
+
+  try {
+    await engine.execUpdateCheck('update');
+    expect(messages.length).toBe(1);
+    expect(messages[0]).toContain('99.0.0');
+
+    // the same version is not announced again on the next hourly check
+    await engine.execUpdateCheck('update');
+    expect(messages.length).toBe(1);
+  } finally {
+    globalThis.fetch = original;
+    clearTimeout(engine.tasks['update']!.timeout!);
+  }
+});
+
+test('execUpdateCheck tolerates a failed GitHub request', async () => {
+  const engine = buildEngine();
+  engine.state = 'exec';
+  engine.tasks['update'] = { id: 'update', enabled: true, type: 'update', schedule: 3_600_000, timeout: null } as Task;
+
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => { throw new Error('offline'); }) as never;
+
+  try {
+    await engine.execUpdateCheck('update');
+    // still rescheduled for the next hour
+    expect(engine.tasks['update']!.timeout).not.toBeNull();
+  } finally {
+    globalThis.fetch = original;
+    clearTimeout(engine.tasks['update']!.timeout!);
+  }
+});
+
+test('getStatus reports pause, version, and tasks', () => {
+  const engine = buildEngine();
+  engine.state = 'exec';
+  engine.tasks['one'] = { id: 'one', enabled: true, type: 'task', schedule: 1000, timeout: null } as Task;
+  engine.pause();
+
+  const status = engine.readStatus();
+  expect(status.state).toBe('exec');
+  expect(status.paused).toBe(true);
+  expect(status.tasks).toEqual([{ id: 'one', enabled: true, type: 'task', schedule: 1000 }]);
+});
+
+test('notify reaches every channel and tolerates failures', async () => {
+  const engine = buildEngine();
+
+  // no channels loaded: nothing to post to
+  expect(await engine.notify('hello')).toBe(false);
+
+  const sent: string[] = [];
+  engine.channels['slack'] = {
+    notify: async (text: string) => {
+      sent.push(`slack:${text}`);
+      return true;
+    },
+  } as never;
+  engine.channels['telegram'] = {
+    notify: async (text: string) => {
+      sent.push(`telegram:${text}`);
+      return false;
+    },
+  } as never;
+
+  expect(await engine.notify('online')).toBe(true);
+  expect(sent).toEqual(['slack:online', 'telegram:online']);
+
+  // a throwing channel is swallowed and does not stop the others
+  engine.channels['slack'] = { notify: async () => { throw new Error('down'); } } as never;
+  engine.channels['telegram'] = { notify: async () => false } as never;
+  expect(await engine.notify('again')).toBe(false);
+
+  // channels without notify support are skipped
+  engine.channels = { legacy: {} as never };
+  expect(await engine.notify('legacy')).toBe(false);
+});

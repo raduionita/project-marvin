@@ -1,8 +1,8 @@
-import { existsSync, lstatSync, realpathSync } from 'fs';
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'fs';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'path';
 import { readdirSync } from 'fs';
 import TurndownService from 'turndown';
-import { MODEL_BASE_URLS } from '../constants.js';
+import { INSTALL_DIR, MODEL_BASE_URLS } from '../constants.js';
 import type { Message, Provider } from '../types.js';
 
 export * from './error.js';
@@ -10,6 +10,22 @@ export * from './json.js';
 
 export function delay(ms: number) {
   return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+// installed version, falling back to the source checkout (dev runs)
+export function readVersion(root?: string): string {
+  const candidates = [
+    root ? join(root, 'package.json') : '',
+    join(INSTALL_DIR, 'package.json'),
+  ].filter(Boolean);
+
+  for (const file of candidates) {
+    try {
+      const pkg = JSON.parse(readFileSync(file, 'utf8')) as { version?: string };
+      if (pkg.version) return pkg.version;
+    } catch { }
+  }
+  return '0.0.0';
 }
 
 // Deep merge: defaults fill in missing keys, incoming values win. Used to

@@ -1,5 +1,8 @@
 import { test, expect } from 'bun:test';
-import { ChatPostMessageArguments, ChatPostMessageResponse } from '@slack/web-api';
+import { ChatPostMessageArguments, ChatPostMessageResponse, ChatUpdateArguments, ChatUpdateResponse } from '@slack/web-api';
+import { mkdtempSync, readFileSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import Engine from '../engine.js';
 import { captureLogger } from '../helpers/tests.js';
 import { Config, Message, Model, Chat, Reply } from '../types.js';
@@ -52,7 +55,9 @@ interface PostMessageCall {
 
 class MockWebClient implements IWebClient {
   public postMessageCalls: PostMessageCall[] = [];
+  public updateCalls: { channel?: string; ts?: string; text?: string; blocks?: any[] }[] = [];
   public postMessageResult: ChatPostMessageResponse | null = null;
+  public updateResult: ChatUpdateResponse | null = null;
   // optional per-call results (chunking/retry tests); falls back to postMessageResult
   public postMessageQueue: ChatPostMessageResponse[] = [];
   public conversationListResult: any = { ok: true, channels: [] };
@@ -79,6 +84,11 @@ class MockWebClient implements IWebClient {
       this.postMessageCalls.push(args);
       if (this.postMessageQueue.length > 0) return this.postMessageQueue.shift()!;
       return this.postMessageResult!;
+    },
+    update: async (args: ChatUpdateArguments): Promise<ChatUpdateResponse> => {
+      this.updateCalls.push(args as { channel?: string; ts?: string; text?: string; blocks?: any[] });
+      if (this.updateResult) return this.updateResult;
+      return { ok: true } as ChatUpdateResponse;
     },
   };
 
@@ -213,6 +223,7 @@ function mockConfig(options: {
 function buildEngine(opts: { replies?: Reply[]; fail?: boolean } = {}): { engine: Engine; model: MockModel; channel: MockSlackChannel } {
   const engine = new Engine();
   engine.state = 'exec';
+  engine.work = mkdtempSync(join(tmpdir(), 'marvin-slack-'));
   engine.tools['get_date'] = new GetDateTool(engine);
 
   engine.config = mockConfig({
@@ -239,6 +250,7 @@ function buildEngine(opts: { replies?: Reply[]; fail?: boolean } = {}): { engine
 // build a channel wired to the mock Slack SDK clients
 function buildChannel(): MockSlackChannel {
   const engine = new Engine();
+  engine.work = mkdtempSync(join(tmpdir(), 'marvin-slack-'));
   engine.config = mockConfig({
     channels: { slack: { enabled: true, appToken: 'xapp-test', botToken: 'xoxb-test' } },
   });
@@ -529,6 +541,14 @@ test('listGroups() maps Slack channels to ids', async () => {
 // End-to-end ingress: Slack event → Marvin AI loop → Slack reply
 // ============================================================================
 
+function cardOutput(blocks?: any[]): string | undefined {
+  return blocks?.[0]?.output?.elements?.[0]?.elements?.[0]?.text;
+}
+
+function cardStatus(blocks?: any[]): string | undefined {
+  return blocks?.[0]?.status;
+}
+
 test('E2E: app_mention → LLM → Slack reply', async () => {
   const { model, channel } = buildEngine({ replies: [reply('Hello there!')] });
   await channel.load();
@@ -546,13 +566,20 @@ test('E2E: app_mention → LLM → Slack reply', async () => {
 
   expect(acked).toBe(true);
   expect(model.callCount).toBe(1);
-  expect(channel.mockWeb.postMessageCalls.length).toBe(3);
-  const [head, posted, foot] = channel.mockWeb.postMessageCalls;
-  expect(constants.ACK_MESSAGES).toContain(head!.blocks![1]!.text);
-  expect(posted!.channel).toBe('C123');
-  expect(posted!.thread_ts).toBe('1700000000.001');
-  expect(posted!.blocks![1]!.text).toBe('Hello there!');
-  expect(foot!.blocks![1]!.text).toContain('**Agent**: `marvin`');
+
+  // one progress card is posted, then updated in place (no header/body/footer spam)
+  expect(channel.mockWeb.postMessageCalls.length).toBe(1);
+  const working = channel.mockWeb.postMessageCalls[0]!;
+  expect(working.channel).toBe('C123');
+  expect(working.thread_ts).toBe('1700000000.001');
+  expect(working.blocks![0].type).toBe('task_card');
+  expect(cardStatus(working.blocks)).toBe('in_progress');
+
+  expect(channel.mockWeb.updateCalls.length).toBe(1);
+  const final = channel.mockWeb.updateCalls[0]!;
+  expect(cardStatus(final.blocks)).toBe('complete');
+  expect(cardOutput(final.blocks)).toBe('Hello there!');
+  expect(final.blocks![1]!.elements![0]!.text).toContain('*Agent*: `marvin`');
 });
 
 test('E2E: app_mention runs tools then posts the final answer', async () => {
@@ -571,10 +598,10 @@ test('E2E: app_mention runs tools then posts the final answer', async () => {
   await channel.mockSok.emit('app_mention', mentionEvent({ text: '<@U12345678> what is today?' }));
 
   expect(model.callCount).toBe(2);
-  expect(channel.mockWeb.postMessageCalls.length).toBe(3);
-  expect(constants.ACK_MESSAGES).toContain(channel.mockWeb.postMessageCalls[0]!.blocks![1]!.text);
-  expect(channel.mockWeb.postMessageCalls.at(-2)!.blocks![1]!.text).toBe('The date is 1/1/1970');
-  expect(channel.mockWeb.postMessageCalls.at(-1)!.blocks![1]!.text).toContain('**Agent**: `marvin`');
+  expect(channel.mockWeb.postMessageCalls.length).toBe(1);
+  expect(channel.mockWeb.updateCalls.length).toBe(1);
+  expect(cardStatus(channel.mockWeb.updateCalls[0]!.blocks)).toBe('complete');
+  expect(cardOutput(channel.mockWeb.updateCalls[0]!.blocks)).toBe('The date is 1/1/1970');
 
   // tool result was persisted to the thread's chat history
   const chat = engine.agents['marvin']!.loadChat('slack-C123-1700000000.001');
@@ -597,11 +624,12 @@ test('E2E: message (im) → LLM → Slack DM reply', async () => {
   });
 
   expect(model.callCount).toBe(1);
-  expect(channel.mockWeb.postMessageCalls.length).toBe(3);
-  expect(constants.ACK_MESSAGES).toContain(channel.mockWeb.postMessageCalls[0]!.blocks![1]!.text);
-  expect(channel.mockWeb.postMessageCalls.at(-2)!.channel).toBe('D123');
-  expect(channel.mockWeb.postMessageCalls.at(-2)!.blocks![1]!.text).toBe('Direct message reply');
-  expect(channel.mockWeb.postMessageCalls.at(-1)!.blocks![1]!.text).toContain('**Agent**: `marvin`');
+  expect(channel.mockWeb.postMessageCalls.length).toBe(1);
+  expect(channel.mockWeb.postMessageCalls[0]!.channel).toBe('D123');
+  expect(channel.mockWeb.updateCalls.length).toBe(1);
+  expect(channel.mockWeb.updateCalls[0]!.channel).toBe('D123');
+  expect(cardStatus(channel.mockWeb.updateCalls[0]!.blocks)).toBe('complete');
+  expect(cardOutput(channel.mockWeb.updateCalls[0]!.blocks)).toBe('Direct message reply');
 });
 
 test('E2E: non-im message events are acknowledged and ignored', async () => {
@@ -642,6 +670,55 @@ test('E2E: the bot ignores its own DMs (no infinite loop)', async () => {
   expect(acked).toBe(true);
   expect(model.callCount).toBe(0);
   expect(channel.mockWeb.postMessageCalls.length).toBe(0);
+});
+
+test('E2E: the bot ignores DMs from its own user even without a bot_id', async () => {
+  const { model, channel } = buildEngine({ replies: [reply('should not post')] });
+  await channel.load();
+
+  let acked = false;
+  await channel.mockSok.emit('message', {
+    event: { text: 'Marvin v1.0.0 is online', channel: 'D123', channel_type: 'im', user: 'U12345678', ts: '1700000000.012' },
+    body: {},
+    ack: async () => { acked = true; },
+  });
+
+  expect(acked).toBe(true);
+  expect(model.callCount).toBe(0);
+  expect(channel.mockWeb.postMessageCalls.length).toBe(0);
+});
+
+test('E2E: a notify post echoed back by Slack does not re-enter the AI loop', async () => {
+  const { model, channel } = buildEngine({ replies: [reply('should not post')] });
+  channel.mockWeb.setConversationListResult({
+    ok: true,
+    channels: [{ id: 'D123', is_im: true, user: 'U1' }],
+  });
+  channel.mockWeb.setPostMessageResult(okResult('1700000000.014'));
+
+  await channel.load();
+  expect(await channel.notify('Marvin v1.0.0 is online')).toBe(true);
+
+  const posted = channel.mockWeb.postMessageCalls[0]!;
+  let acked = false;
+  await channel.mockSok.emit('message', {
+    event: {
+      text: posted.text,
+      channel: posted.channel,
+      channel_type: 'im',
+      subtype: 'bot_message',
+      bot_id: 'B123',
+      user: 'U12345678',
+      ts: '1700000000.014',
+    },
+    body: {},
+    ack: async () => { acked = true; },
+  });
+
+  expect(acked).toBe(true);
+  expect(model.callCount).toBe(0);
+  // only the notice was posted, not an AI response
+  expect(channel.mockWeb.postMessageCalls.length).toBe(1);
 });
 
 test('E2E: empty DM acks with the placeholder reply', async () => {
@@ -695,7 +772,10 @@ test('E2E: LLM failure posts an (AI loop error) reply', async () => {
 
   await channel.mockSok.emit('app_mention', mentionEvent());
 
-  expect(channel.mockWeb.postMessageCalls.at(-2)!.blocks![1]!.text).toContain('(AI loop error: mock model failure)');
+  expect(channel.mockWeb.updateCalls.length).toBe(1);
+  const card = channel.mockWeb.updateCalls[0]!.blocks![0] as any;
+  expect(card.status).toBe('error');
+  expect(card.output.elements[0].elements[0].text).toContain('(AI loop error: mock model failure)');
 });
 
 test('E2E: empty AI content posts the (no response) placeholder', async () => {
@@ -708,7 +788,7 @@ test('E2E: empty AI content posts the (no response) placeholder', async () => {
 
   await channel.mockSok.emit('app_mention', mentionEvent());
 
-  expect(channel.mockWeb.postMessageCalls.at(-2)!.blocks![1]!.text).toBe('(no response)');
+  expect(cardOutput(channel.mockWeb.updateCalls[0]!.blocks)).toBe('(no response)');
 });
 
 test('E2E: missing agent does not crash and posts a hint', async () => {
@@ -749,9 +829,11 @@ test('E2E: a scheduled task publishes its result through Slack', async () => {
 
   await engine.execTask('digest');
 
-  // channel flow: the result reached Slack as a normal post
-  const texts = channel.mockWeb.postMessageCalls.map((call) => call.blocks?.[1]?.text);
-  expect(texts).toContain('weekly digest');
+  // channel flow: the result is rendered as one completed task card
+  const card = channel.mockWeb.postMessageCalls[0]!.blocks![0] as any;
+  expect(card.type).toBe('task_card');
+  expect(card.status).toBe('complete');
+  expect(card.output.elements[0].elements[0].text).toBe('weekly digest');
   expect(channel.mockWeb.postMessageCalls[0]!.channel).toBe('C123');
 
   clearTimeout(engine.tasks['digest']!.timeout!);
@@ -767,7 +849,7 @@ test('E2E: LLM output is posted to Slack unchanged', async () => {
 
   await channel.mockSok.emit('app_mention', mentionEvent());
 
-  expect(channel.mockWeb.postMessageCalls.at(-2)!.blocks![1]!.text).toBe('The answer is 42');
+  expect(cardOutput(channel.mockWeb.updateCalls[0]!.blocks)).toBe('The answer is 42');
 });
 
 test('E2E: non-JSON LLM output is posted unchanged', async () => {
@@ -780,12 +862,66 @@ test('E2E: non-JSON LLM output is posted unchanged', async () => {
 
   await channel.mockSok.emit('app_mention', mentionEvent());
 
-  expect(channel.mockWeb.postMessageCalls.at(-2)!.blocks![1]!.text).toBe('plain text reply');
+  expect(cardOutput(channel.mockWeb.updateCalls[0]!.blocks)).toBe('plain text reply');
 });
 
 // ============================================================================
 // onSlashCommand + connection state handler tests
 // ============================================================================
+
+test('onSlashCommand pauses and resumes task scheduling', async () => {
+  const { channel, engine } = buildEngine();
+  await channel.load();
+  channel.mockWeb.setPostMessageResult({
+    ok: true, ts: '1700000000.030', channel: 'C123',
+    message: { text: 'ok', ts: '1700000000.030' },
+  } as ChatPostMessageResponse);
+
+  await channel.mockSok.emit('slash_commands', {
+    event: { channel_id: 'C123' },
+    body: { command: '/marvin', text: 'pause', channel_id: 'C123' },
+    ack: async () => {},
+  });
+
+  expect(engine.paused).toBe(true);
+  expect(channel.mockWeb.postMessageCalls[0]!.blocks![1]!.text).toContain('tasks paused');
+
+  await channel.mockSok.emit('slash_commands', {
+    event: { channel_id: 'C123' },
+    body: { command: '/marvin', text: 'resume', channel_id: 'C123' },
+    ack: async () => {},
+  });
+
+  expect(engine.paused).toBe(false);
+  expect(channel.mockWeb.postMessageCalls[1]!.blocks![1]!.text).toContain('tasks resumed');
+});
+
+test('onMessage falls back to markdown when task cards are rejected', async () => {
+  const { channel } = buildEngine({ replies: [reply('fallback answer')] });
+  await channel.load();
+
+  // first post (progress card) fails, then header + body succeed
+  channel.mockWeb.queuePostMessageResults([
+    { ok: false, error: 'unknown_method' } as ChatPostMessageResponse,
+    {
+      ok: true, ts: '1700000000.031', channel: 'C123',
+      message: { text: 'header', ts: '1700000000.031' },
+    } as ChatPostMessageResponse,
+    {
+      ok: true, ts: '1700000000.032', channel: 'C123',
+      message: { text: 'fallback answer', ts: '1700000000.032' },
+    } as ChatPostMessageResponse,
+  ]);
+
+  await channel.mockSok.emit('app_mention', mentionEvent());
+
+  expect(channel.mockWeb.updateCalls.length).toBe(0);
+  expect(channel.mockWeb.postMessageCalls.length).toBe(3);
+  const body = channel.mockWeb.postMessageCalls.at(-1)!;
+  expect(body.blocks![1]!.text).toContain('fallback answer');
+  expect(body.blocks![1]!.text).toContain('*Agent*: `marvin`');
+});
+
 
 test('onSlashCommand acks then posts the help output to the channel', async () => {
   const { channel } = buildEngine();
@@ -1086,4 +1222,88 @@ test('sendMessage() halves a chunk Slack rejects as too long', async () => {
   expect(calls[1]!.thread_ts).toBeUndefined();
   expect(calls[2]!.thread_ts).toBe('4.1');
   expect(result.ok).toBe(true);
+});
+
+test('notify() discovers the bot DM and persists it as the notice target', async () => {
+  const { channel } = buildEngine();
+  channel.mockWeb.setConversationListResult({
+    ok: true,
+    channels: [{ id: 'D999', is_im: true, user: 'U1' }],
+  });
+  channel.mockWeb.setPostMessageResult(okResult('9.1'));
+
+  await channel.load();
+  const sent = await channel.notify('Marvin is online');
+
+  expect(sent).toBe(true);
+  expect(channel.mockWeb.postMessageCalls.length).toBe(1);
+  expect(channel.mockWeb.postMessageCalls[0]!.channel).toBe('D999');
+  expect(channel.mockWeb.postMessageCalls[0]!.blocks![1]!.text).toBe('Marvin is online');
+
+  const state = JSON.parse(readFileSync(join(channel.engine.work, 'notify.json'), 'utf8'));
+  expect(state.slack).toBe('D999');
+});
+
+test('notify() prefers the persisted notice target over DM discovery', async () => {
+  const { channel } = buildEngine();
+  writeFileSync(join(channel.engine.work, 'notify.json'), JSON.stringify({ slack: 'DSAVED' }));
+
+  // even an ambiguous DM list must not override the saved target
+  channel.mockWeb.setConversationListResult({
+    ok: true,
+    channels: [
+      { id: 'DONE', is_im: true, user: 'U1' },
+      { id: 'DTWO', is_im: true, user: 'U2' },
+    ],
+  });
+  channel.mockWeb.setPostMessageResult(okResult('9.2'));
+
+  await channel.load();
+  expect(await channel.notify('saved target')).toBe(true);
+  expect(channel.mockWeb.postMessageCalls[0]!.channel).toBe('DSAVED');
+});
+
+test('notify() skips when discovery finds no single DM', async () => {
+  const { channel } = buildEngine();
+  channel.mockWeb.setConversationListResult({
+    ok: true,
+    channels: [
+      { id: 'DONE', is_im: true, user: 'U1' },
+      { id: 'DTWO', is_im: true, user: 'U2' },
+    ],
+  });
+  channel.mockWeb.setPostMessageResult(okResult('9.3'));
+
+  await channel.load();
+  expect(await channel.notify('ambiguous')).toBe(false);
+  expect(channel.mockWeb.postMessageCalls.length).toBe(0);
+});
+
+test('an incoming DM sets the notice target without conversations.list', async () => {
+  const { channel } = buildEngine({ replies: [reply('hello')] });
+  channel.mockWeb.setConversationListResult({ ok: false, error: 'missing_scope' });
+  channel.mockWeb.setPostMessageResult(okResult('9.4'));
+
+  await channel.load();
+  await channel.mockSok.emit('message', {
+    event: { text: 'hi', channel: 'D777', channel_type: 'im', ts: '1700000000.777' },
+    body: {},
+    ack: async () => {},
+  });
+
+  const state = JSON.parse(readFileSync(join(channel.engine.work, 'notify.json'), 'utf8'));
+  expect(state.slack).toBe('D777');
+
+  channel.mockWeb.postMessageCalls.length = 0;
+  expect(await channel.notify('captured target')).toBe(true);
+  expect(channel.mockWeb.postMessageCalls[0]!.channel).toBe('D777');
+});
+
+test('notify() returns false without a web client or DM target', async () => {
+  const channel = buildChannel();
+  expect(await channel.notify('not loaded')).toBe(false);
+
+  channel.mockWeb.setConversationListResult({ ok: true, channels: [] });
+  await channel.load();
+  expect(await channel.notify('no DM')).toBe(false);
 });

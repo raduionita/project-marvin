@@ -104,11 +104,15 @@ test('http accepts the bearer token and the query token', async () => {
       headers: { Authorization: 'Bearer secret' },
     });
     expect(header.status).toBe(200);
-    expect(await header.json()).toEqual({ ok: true, data: { state: 'exec' } });
+    const headerBody = await header.json() as any;
+    expect(headerBody.ok).toBe(true);
+    expect(headerBody.data.state).toBe('exec');
+    expect(headerBody.data.paused).toBe(false);
 
     const query = await fetch(`${base}/status?token=secret`);
     expect(query.status).toBe(200);
-    expect(await query.json()).toEqual({ ok: true, data: { state: 'exec' } });
+    const queryBody = await query.json() as any;
+    expect(queryBody.data.state).toBe('exec');
   });
 });
 
@@ -219,5 +223,53 @@ test('http returns 400 for an unknown command', async () => {
     });
     expect(res.status).toBe(400);
     expect(await res.json()).toEqual({ ok: false, error: 'Unknown command' });
+  });
+});
+
+test('http pause/resume toggles engine scheduling', async () => {
+  const engine = buildEngine();
+  engine.config.settings.port = await freePort();
+
+  await withServer(engine, async (_port, base) => {
+    const pause = await fetch(`${base}/pause`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer secret' },
+    });
+    expect(pause.status).toBe(200);
+    expect(engine.paused).toBe(true);
+    const pausedBody = await pause.json() as any;
+    expect(pausedBody.data.paused).toBe(true);
+
+    const twice = await fetch(`${base}/pause`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer secret' },
+    });
+    expect(twice.status).toBe(409);
+
+    const resume = await fetch(`${base}/resume`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer secret' },
+    });
+    expect(resume.status).toBe(200);
+    expect(engine.paused).toBe(false);
+    const resumedBody = await resume.json() as any;
+    expect(resumedBody.data.paused).toBe(false);
+
+    const twiceResume = await fetch(`${base}/resume`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer secret' },
+    });
+    expect(twiceResume.status).toBe(409);
+  });
+});
+
+test('http pause rejects requests without a token', async () => {
+  const engine = buildEngine();
+  engine.config.settings.port = await freePort();
+
+  await withServer(engine, async (_port, base) => {
+    const res = await fetch(`${base}/pause`, { method: 'POST' });
+    expect(res.status).toBe(401);
+    expect(engine.paused).toBe(false);
   });
 });

@@ -47,6 +47,7 @@ class MockSocketModeClient implements ISocketModeClient {
 
 class MockWebClient implements IWebClient {
   public postMessageCalls: { channel?: string; thread_ts?: string; text?: string; blocks?: any[] }[] = [];
+  public updateCalls: { channel?: string; ts?: string; text?: string; blocks?: any[] }[] = [];
   public postMessageResult: any = { ok: true, ts: '1700000000.001', channel: 'C123', message: { text: 'ok', ts: '1700000000.001' } };
   public conversationListResult: any = { ok: true, channels: [] };
   public authTestResult: any = { ok: true, user_id: 'U12345678' };
@@ -56,6 +57,10 @@ class MockWebClient implements IWebClient {
     postMessage: async (args: any): Promise<any> => {
       this.postMessageCalls.push(args);
       return this.postMessageResult;
+    },
+    update: async (args: any): Promise<any> => {
+      this.updateCalls.push(args);
+      return { ok: true };
     },
   };
 
@@ -214,12 +219,12 @@ test('full flow: slack research request replies in the thread', async () => {
   // web_search really executed (the real tool against the fake browser page)
   expect(browser.pagesOpened).toBe(1);
 
-  // the final Slack reply is posted in the original thread
-  // onMessage posts header, body, footer — the body is second-to-last
-  const posted = channel.mockWeb.postMessageCalls.at(-2)!;
-  expect(posted.blocks![1]!.text).toBe('Here is the history of coffee...');
+  // the final Slack reply updates the single progress card in the thread
+  const posted = channel.mockWeb.updateCalls[0]!;
+  const card = posted.blocks![0] as any;
+  expect(card.output.elements[0].elements[0].text).toBe('Here is the history of coffee...');
+  expect(card.status).toBe('complete');
   expect(posted.channel).toBe('C123');
-  expect(posted.thread_ts).toBe('1700000000.001');
 });
 
 test('full flow: the tool results are kept in the chat cache for context', async () => {

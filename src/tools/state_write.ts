@@ -8,7 +8,7 @@ import logger from '../logger.js';
 export default class StateWriteTool extends Tool {
   public meta: ToolMeta = {
     type: 'function',
-    group: 'marvin',
+    group: 'engine',
     function: {
       name: 'state_write',
       description: 'Enable or disable an agent or task at runtime (persisted to marvin.json).',

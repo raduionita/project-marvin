@@ -22,6 +22,8 @@ export interface Config {
     // write daemon logs to ~/.marvin/logs/marvin.log with rotation (default
     // true); false keeps console/journal output only
     logFile?: boolean;
+    // check GitHub hourly and self-update (default true; disabled in tests)
+    autoUpdate?: boolean;
   };
   channels: Record<string, {
     enabled?: boolean;
@@ -135,6 +137,11 @@ export abstract class Channel {
   abstract info(): Promise<{ groups: { [key: string]: string } }>;
 
   abstract sendMessage(message: Message): Promise<{ok:boolean, error:string|undefined, message?:string}>;
+
+  // post an operational notice (startup, reload, update availability, ...) on
+  // this channel. each channel decides where that notice belongs (for slack:
+  // the app's own DM); false means the notice was not delivered.
+  abstract notify(text: string): Promise<boolean>;
 }
 
 // skill meta data, populated on engine load. The .md content itself is loaded
@@ -183,7 +190,7 @@ export abstract class Model {
 }
 
 // task keeps track of the setTimeout id, schedule
-export type TaskType = 'task' | 'monitor' | 'sweep';
+export type TaskType = 'task' | 'monitor' | 'sweep' | 'update';
 
 // single unit of work for the agent ai loop
 export interface Task {

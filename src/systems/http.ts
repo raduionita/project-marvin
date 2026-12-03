@@ -48,6 +48,12 @@ export default class HttpSystem extends System {
           case 'status':
             await this.handleStatus(req, res);
             break;
+          case 'pause':
+            await this.handlePause(req, res);
+            break;
+          case 'resume':
+            await this.handleResume(req, res);
+            break;
           case 'chat':
             await this.handleChat(req, res);
             break;
@@ -134,7 +140,35 @@ export default class HttpSystem extends System {
 
     // TODO: add more info: models, channels, agents, tools
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, data: { state: this.engine.state } }));
+    res.end(JSON.stringify({ ok: true, data: this.engine.readStatus() }));
+  }
+
+  private async handlePause(req: http.IncomingMessage, res: http.ServerResponse) {
+    logger.debug('[HttpSystem.handlePause]');
+
+    const paused = this.engine.pause();
+    if (!paused) {
+      res.writeHead(409, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'engine is not running or is already paused' }));
+      return;
+    }
+
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, data: this.engine.readStatus() }));
+  }
+
+  private async handleResume(req: http.IncomingMessage, res: http.ServerResponse) {
+    logger.debug('[HttpSystem.handleResume]');
+
+    const resumed = this.engine.resume();
+    if (!resumed) {
+      res.writeHead(409, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'engine is not running or is not paused' }));
+      return;
+    }
+
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, data: this.engine.readStatus() }));
   }
 
   private async handleReload(req: http.IncomingMessage, res: http.ServerResponse) {
