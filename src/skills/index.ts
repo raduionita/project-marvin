@@ -58,10 +58,10 @@ export function loadSkill(engine: Engine, id: string): Skill {
   // custom workspace skills override internal ones with the same id
   const cpath = findSkillFile(join(engine.work, 'skills'), id);
   if (cpath)
-    return parseSkill(cpath, 'custom');
+    return { ...parseSkill(cpath, 'custom'), id };
   const ipath = findSkillFile(dirname(fileURLToPath(import.meta.url)), id);
   if (ipath)
-    return parseSkill(ipath, 'default');
+    return { ...parseSkill(ipath, 'default'), id };
   // else throw
   throw new Error(`skill "${id}" not found`);
 }
