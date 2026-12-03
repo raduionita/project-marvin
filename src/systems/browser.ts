@@ -143,11 +143,21 @@ export function resolveChrome(
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = process.platform,
 ): string {
-  const candidates: string[] = [];
-  if (explicit) candidates.push(explicit);
-  if (env.CHROME_PATH) candidates.push(env.CHROME_PATH);
-  if (env.PUPPETEER_EXECUTABLE_PATH) candidates.push(env.PUPPETEER_EXECUTABLE_PATH);
+  // explicit paths and PATH entries win over well-known install locations
+  const explicitCandidates: string[] = [];
+  if (explicit) explicitCandidates.push(explicit);
+  if (env.CHROME_PATH) explicitCandidates.push(env.CHROME_PATH);
+  if (env.PUPPETEER_EXECUTABLE_PATH) explicitCandidates.push(env.PUPPETEER_EXECUTABLE_PATH);
+  for (const candidate of explicitCandidates) {
+    if (isFile(candidate)) return candidate;
+  }
 
+  for (const name of ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'chrome']) {
+    const fromPath = which(name, env, platform);
+    if (fromPath) return fromPath;
+  }
+
+  const candidates: string[] = [];
   if (platform === 'darwin') {
     candidates.push(
       '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -171,11 +181,6 @@ export function resolveChrome(
     if (localAppData) {
       candidates.push(join(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe'));
     }
-  }
-
-  for (const name of ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'chrome']) {
-    const fromPath = which(name, env, platform);
-    if (fromPath) candidates.push(fromPath);
   }
 
   for (const candidate of candidates) {

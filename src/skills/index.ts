@@ -39,17 +39,28 @@ export function listSkills(engine: Engine): string[] {
   return skills = [...new Set([...listInternalSkills(engine), ...listCustomSkills(engine)])];
 }
 
+// find a skill file by id, matching the id case-insensitively: the shipped
+// skills use uppercase names (TOOLS-CREATE.md) while commands accept lowercase
+function findSkillFile(dir: string, id: string): string | undefined {
+  if (!existsSync(dir)) return undefined;
+  const exact = join(dir, `${id}.md`);
+  if (existsSync(exact)) return exact;
+  const target = `${id}.md`.toLowerCase();
+  const match = readdirSync(dir).find(f => f.toLowerCase() === target);
+  return match ? join(dir, match) : undefined;
+}
+
 /**
  * loadSkill loads a Skill by id (custom workspace skills override defaults)
  * @throws Error if the skill is not found
  */
 export function loadSkill(engine: Engine, id: string): Skill {
   // custom workspace skills override internal ones with the same id
-  const cpath = join(engine.work, 'skills', `${id}.md`);
-  if (existsSync(cpath)) 
+  const cpath = findSkillFile(join(engine.work, 'skills'), id);
+  if (cpath)
     return parseSkill(cpath, 'custom');
-  const ipath = join(dirname(fileURLToPath(import.meta.url)), `${id}.md`);
-  if (existsSync(ipath)) 
+  const ipath = findSkillFile(dirname(fileURLToPath(import.meta.url)), id);
+  if (ipath)
     return parseSkill(ipath, 'default');
   // else throw
   throw new Error(`skill "${id}" not found`);
