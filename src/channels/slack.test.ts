@@ -587,10 +587,13 @@ test('E2E: app_mention → LLM → Slack reply', async () => {
   expect(working.channel).toBe('C123');
   expect(working.thread_ts).toBe('1700000000.001');
   expect(working.blocks![0].type).toBe('task_card');
+  expect(typeof working.blocks![0].title).toBe('string');
+  expect(working.blocks![0].title).toBe('marvin is working…');
   expect(cardStatus(working.blocks)).toBe('in_progress');
 
   expect(channel.mockWeb.updateCalls.length).toBe(1);
   const final = channel.mockWeb.updateCalls[0]!;
+  expect(typeof final.blocks![0].title).toBe('string');
   expect(cardStatus(final.blocks)).toBe('complete');
   expect(cardOutput(final.blocks)).toBe('Hello there!');
   expect(final.blocks![1]!.elements![0]!.text).toContain('*Agent*: `marvin`');
@@ -846,6 +849,7 @@ test('E2E: a scheduled task publishes its result through Slack', async () => {
   // channel flow: the result is rendered as one completed task card
   const card = channel.mockWeb.postMessageCalls[0]!.blocks![0] as any;
   expect(card.type).toBe('task_card');
+  expect(typeof card.title).toBe('string');
   expect(card.status).toBe('complete');
   expect(card.output.elements[0].elements[0].text).toBe('weekly digest');
   expect(channel.mockWeb.postMessageCalls[0]!.channel).toBe('C123');

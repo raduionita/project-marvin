@@ -352,7 +352,8 @@ export default class SlackChannel extends Channel {
       {
         type: 'task_card',
         task_id: options.taskId,
-        title: { type: 'plain_text', text: options.title },
+        // task_card.title is a plain string, not a text object
+        title: options.title,
         status: options.status,
         ...(options.details ? { details: SlackChannel.richText(options.details) } : {}),
         ...(options.output ? { output: SlackChannel.richText(options.output) } : {}),
