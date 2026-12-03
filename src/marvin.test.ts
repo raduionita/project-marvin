@@ -68,6 +68,10 @@ class MockWebClient implements IWebClient {
     list: async (): Promise<any> => this.conversationListResult,
   };
 
+  public users = {
+    info: async (): Promise<any> => ({ ok: false, error: 'user_not_found' }),
+  };
+
   public auth = {
     test: async (): Promise<any> => this.authTestResult,
   };

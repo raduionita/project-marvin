@@ -1,6 +1,6 @@
 import { test, expect } from 'bun:test';
 import { ChatPostMessageArguments, ChatPostMessageResponse, ChatUpdateArguments, ChatUpdateResponse } from '@slack/web-api';
-import { mkdtempSync, readFileSync, writeFileSync } from 'fs';
+import { mkdtempSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import Engine from '../engine.js';
@@ -62,6 +62,8 @@ class MockWebClient implements IWebClient {
   public postMessageQueue: ChatPostMessageResponse[] = [];
   public conversationListResult: any = { ok: true, channels: [] };
   public authTestResult: any = { ok: true, user_id: 'U12345678' };
+  public userInfoResults: Record<string, any> = {};
+  public userInfoCalls: string[] = [];
 
   setPostMessageResult(result: ChatPostMessageResponse) {
     this.postMessageResult = result;
@@ -77,6 +79,10 @@ class MockWebClient implements IWebClient {
 
   setAuthTestResult(result: any) {
     this.authTestResult = result;
+  }
+
+  setUserInfoResult(userId: string, result: any) {
+    this.userInfoResults[userId] = result;
   }
 
   public chat = {
@@ -95,6 +101,14 @@ class MockWebClient implements IWebClient {
   public conversations = {
     list: async (): Promise<any> => {
       return this.conversationListResult;
+    },
+  };
+
+  public users = {
+    info: async (args?: any): Promise<any> => {
+      const userId = typeof args?.user === 'string' ? args.user : '';
+      this.userInfoCalls.push(userId);
+      return this.userInfoResults[userId] ?? { ok: false, error: 'user_not_found' };
     },
   };
 
@@ -1224,7 +1238,7 @@ test('sendMessage() halves a chunk Slack rejects as too long', async () => {
   expect(result.ok).toBe(true);
 });
 
-test('notify() discovers the bot DM and persists it as the notice target', async () => {
+test('notify() uses a single existing DM without an owner lookup', async () => {
   const { channel } = buildEngine();
   channel.mockWeb.setConversationListResult({
     ok: true,
@@ -1236,19 +1250,14 @@ test('notify() discovers the bot DM and persists it as the notice target', async
   const sent = await channel.notify('Marvin is online');
 
   expect(sent).toBe(true);
+  expect(channel.mockWeb.userInfoCalls).toEqual([]);
   expect(channel.mockWeb.postMessageCalls.length).toBe(1);
   expect(channel.mockWeb.postMessageCalls[0]!.channel).toBe('D999');
   expect(channel.mockWeb.postMessageCalls[0]!.blocks![1]!.text).toBe('Marvin is online');
-
-  const state = JSON.parse(readFileSync(join(channel.engine.work, 'notify.json'), 'utf8'));
-  expect(state.slack).toBe('D999');
 });
 
-test('notify() prefers the persisted notice target over DM discovery', async () => {
+test('notify() picks the primary owner DM when multiple DMs exist', async () => {
   const { channel } = buildEngine();
-  writeFileSync(join(channel.engine.work, 'notify.json'), JSON.stringify({ slack: 'DSAVED' }));
-
-  // even an ambiguous DM list must not override the saved target
   channel.mockWeb.setConversationListResult({
     ok: true,
     channels: [
@@ -1256,14 +1265,16 @@ test('notify() prefers the persisted notice target over DM discovery', async () 
       { id: 'DTWO', is_im: true, user: 'U2' },
     ],
   });
+  channel.mockWeb.setUserInfoResult('U1', { ok: true, user: { id: 'U1', is_primary_owner: false } });
+  channel.mockWeb.setUserInfoResult('U2', { ok: true, user: { id: 'U2', is_primary_owner: true } });
   channel.mockWeb.setPostMessageResult(okResult('9.2'));
 
   await channel.load();
-  expect(await channel.notify('saved target')).toBe(true);
-  expect(channel.mockWeb.postMessageCalls[0]!.channel).toBe('DSAVED');
+  expect(await channel.notify('owner target')).toBe(true);
+  expect(channel.mockWeb.postMessageCalls[0]!.channel).toBe('DTWO');
 });
 
-test('notify() skips when discovery finds no single DM', async () => {
+test('notify() skips when multiple DMs have no primary owner', async () => {
   const { channel } = buildEngine();
   channel.mockWeb.setConversationListResult({
     ok: true,
@@ -1272,6 +1283,8 @@ test('notify() skips when discovery finds no single DM', async () => {
       { id: 'DTWO', is_im: true, user: 'U2' },
     ],
   });
+  channel.mockWeb.setUserInfoResult('U1', { ok: true, user: { id: 'U1', is_primary_owner: false } });
+  channel.mockWeb.setUserInfoResult('U2', { ok: true, user: { id: 'U2', is_primary_owner: false } });
   channel.mockWeb.setPostMessageResult(okResult('9.3'));
 
   await channel.load();
@@ -1279,24 +1292,40 @@ test('notify() skips when discovery finds no single DM', async () => {
   expect(channel.mockWeb.postMessageCalls.length).toBe(0);
 });
 
-test('an incoming DM sets the notice target without conversations.list', async () => {
+test('an incoming DM from the primary owner sets the notice target without conversations.list', async () => {
   const { channel } = buildEngine({ replies: [reply('hello')] });
   channel.mockWeb.setConversationListResult({ ok: false, error: 'missing_scope' });
+  channel.mockWeb.setUserInfoResult('UOWNER', { ok: true, user: { id: 'UOWNER', is_primary_owner: true } });
   channel.mockWeb.setPostMessageResult(okResult('9.4'));
 
   await channel.load();
   await channel.mockSok.emit('message', {
-    event: { text: 'hi', channel: 'D777', channel_type: 'im', ts: '1700000000.777' },
+    event: { text: 'hi', channel: 'D777', channel_type: 'im', user: 'UOWNER', ts: '1700000000.777' },
     body: {},
     ack: async () => {},
   });
 
-  const state = JSON.parse(readFileSync(join(channel.engine.work, 'notify.json'), 'utf8'));
-  expect(state.slack).toBe('D777');
-
   channel.mockWeb.postMessageCalls.length = 0;
   expect(await channel.notify('captured target')).toBe(true);
   expect(channel.mockWeb.postMessageCalls[0]!.channel).toBe('D777');
+});
+
+test('an incoming DM from another user does not set the notice target', async () => {
+  const { channel } = buildEngine({ replies: [reply('hello')] });
+  channel.mockWeb.setConversationListResult({ ok: false, error: 'missing_scope' });
+  channel.mockWeb.setUserInfoResult('UGUEST', { ok: true, user: { id: 'UGUEST', is_primary_owner: false } });
+  channel.mockWeb.setPostMessageResult(okResult('9.5'));
+
+  await channel.load();
+  await channel.mockSok.emit('message', {
+    event: { text: 'hi', channel: 'D888', channel_type: 'im', user: 'UGUEST', ts: '1700000000.888' },
+    body: {},
+    ack: async () => {},
+  });
+
+  channel.mockWeb.postMessageCalls.length = 0;
+  expect(await channel.notify('guest target')).toBe(false);
+  expect(channel.mockWeb.postMessageCalls.length).toBe(0);
 });
 
 test('notify() returns false without a web client or DM target', async () => {

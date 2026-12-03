@@ -1,5 +1,3 @@
-import { join } from 'path';
-import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { SocketModeClient, LogLevel } from '@slack/socket-mode';
 import { WebClient, ChatUpdateArguments, ChatUpdateResponse, ChatPostMessageArguments, ChatPostMessageResponse, ViewsPublishResponse,ViewsOpenArguments, ViewsOpenResponse, ViewsUpdateArguments, ViewsPublishArguments} from '@slack/web-api';
 import { Channel, Message, ChannelMeta } from '../types.js';
@@ -49,6 +47,9 @@ export interface IWebClient {
   conversations: {
     list: (args?: any) => Promise<any>;
   };
+  users: {
+    info: (args?: any) => Promise<any>;
+  };
   auth: {
     test: (args?: any) => Promise<any>;
   };
@@ -73,8 +74,12 @@ export default class SlackChannel extends Channel {
   protected botActorId: string = '';
 
   // the DM channel where operational notices are posted (the app's own
-  // conversation with a user); learned from Slack events and persisted locally
+  // conversation with the primary workspace owner); memory-only and
+  // re-resolved from Slack after a restart
   protected noticeChannel: string = '';
+
+  // primary owner user id, cached after the first users.info lookup
+  protected ownerId: string = '';
 
   async load() {
     try {
@@ -116,8 +121,7 @@ export default class SlackChannel extends Channel {
       this.botActorId = typeof auth.bot_id === 'string' ? auth.bot_id : '';
 
       // the bot's DM channel is the target for operational notices; discovery
-      // is best-effort and never blocks startup (missing im:read is fine)
-      this.noticeChannel = this.readNoticeChannel();
+      // is best-effort and never blocks startup (missing scopes are fine)
       await this.resolveNoticeChannel();
 
       this.socketClient.on('error', this.onError.bind(this));
@@ -148,38 +152,34 @@ export default class SlackChannel extends Channel {
     }
   }
 
-  // internal notice target: ~/.marvin/notify.json (not user configuration)
-  protected readNoticeChannel(): string {
+  // true when the Slack user is the workspace's primary owner. needs
+  // users:read; the result is cached so later DMs skip the API call
+  protected async isPrimaryOwner(userId: string): Promise<boolean> {
+    if (!userId) return false;
+    if (this.ownerId) return this.ownerId === userId;
+
     try {
-      const file = join(this.engine.work, 'notify.json');
-      if (!existsSync(file)) return '';
-      const data = JSON.parse(readFileSync(file, 'utf8')) as { slack?: unknown };
-      return typeof data.slack === 'string' ? data.slack : '';
+      const response = await this.webClient.users.info({ user: userId });
+      if (!response || !response.ok) {
+        logger.debug('[SlackChannel.isPrimaryOwner]', 'cannot read user:', response?.error || 'unknown error');
+        return false;
+      }
+      if (response.user?.is_primary_owner) {
+        this.ownerId = userId;
+        return true;
+      }
     } catch (err) {
-      logger.warn('[SlackChannel.readNoticeChannel]', 'failed to read notify.json:', (err as Error).message);
-      return '';
+      logger.debug('[SlackChannel.isPrimaryOwner]', 'error:', (err as Error).message);
     }
+
+    return false;
   }
 
-  protected saveNoticeChannel(channel: string): void {
-    this.noticeChannel = channel;
-    try {
-      writeFileSync(join(this.engine.work, 'notify.json'), JSON.stringify({ slack: channel }, null, 2) + '\n');
-    } catch (err) {
-      logger.warn('[SlackChannel.saveNoticeChannel]', 'failed to write notify.json:', (err as Error).message);
-    }
-  }
-
-  // find the bot's own DM channel: persisted id first, otherwise a single
-  // existing IM conversation (requires im:read, optional after the first DM)
+  // find the bot's DM with the workspace primary owner: a single existing IM
+  // is unambiguous, otherwise match the owner via users.info (requires
+  // im:read and users:read; optional after an owner DM in this process)
   protected async resolveNoticeChannel(): Promise<string> {
     if (this.noticeChannel) return this.noticeChannel;
-
-    const persisted = this.readNoticeChannel();
-    if (persisted) {
-      this.noticeChannel = persisted;
-      return persisted;
-    }
 
     try {
       const response = await this.webClient.conversations.list({
@@ -198,16 +198,29 @@ export default class SlackChannel extends Channel {
       );
 
       if (ims.length === 1) {
-        this.saveNoticeChannel(ims[0].id);
+        this.noticeChannel = ims[0].id;
         logger.debug('[SlackChannel.resolveNoticeChannel]', `using DM ${ims[0].id}`);
         return ims[0].id;
       }
 
-      if (ims.length > 1) {
-        logger.debug('[SlackChannel.resolveNoticeChannel]', `multiple DMs (${ims.length}) and no saved notice target; message Marvin directly to set one`);
-      } else {
+      if (ims.length === 0) {
         logger.debug('[SlackChannel.resolveNoticeChannel]', 'no DM channel found; message Marvin directly to set one');
+        return '';
       }
+
+      // multiple DMs: send notices to the primary owner, never to an
+      // arbitrary user
+      for (const im of ims) {
+        const user = typeof im.user === 'string' ? im.user : '';
+        if (!user) continue;
+        if (await this.isPrimaryOwner(user)) {
+          this.noticeChannel = im.id;
+          logger.debug('[SlackChannel.resolveNoticeChannel]', `using primary owner DM ${im.id}`);
+          return im.id;
+        }
+      }
+
+      logger.warn('[SlackChannel.resolveNoticeChannel]', `multiple DMs (${ims.length}) but no primary owner DM; add users:read or message Marvin as the workspace owner`);
     } catch (err) {
       logger.debug('[SlackChannel.resolveNoticeChannel]', 'error:', (err as Error).message);
     }
@@ -215,7 +228,8 @@ export default class SlackChannel extends Channel {
     return '';
   }
 
-  // operational notice (startup, update availability, ...) in the app's DM
+  // operational notice (startup, update availability, ...) in the primary
+  // owner's DM
   public async notify(text: string): Promise<boolean> {
     if (!this.webClient) {
       logger.warn('[SlackChannel.notify]', 'not attached, skipping notice');
@@ -628,9 +642,11 @@ export default class SlackChannel extends Channel {
       if (event.channel_type !== 'im' || this.isBotMessage(event)) {
         return await ack({ text: '(ignored)' });
       }
-      // remember where the user talks to Marvin so notices can go there
-      if (event.channel && event.channel !== this.noticeChannel) {
-        this.saveNoticeChannel(event.channel);
+      // an owner DM is a reliable notice target; other DMs must not override it
+      const sender = typeof event.user === 'string' ? event.user : '';
+      if (event.channel && await this.isPrimaryOwner(sender) && event.channel !== this.noticeChannel) {
+        this.noticeChannel = event.channel;
+        logger.debug('[SlackChannel.onSocketMessage]', `notice target set to primary owner DM ${event.channel}`);
       }
       await this.onMessage({ event, body, ack });
     } catch (error) {
