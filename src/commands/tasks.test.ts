@@ -1,5 +1,5 @@
 import { mock, test, expect } from 'bun:test';
-import { mkdtempSync, readFileSync, existsSync, rmSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { Config } from '../types.js';
@@ -256,4 +256,239 @@ test('tasks add omits default run limits', async () => {
     schedule: 60,
     continuous: false,
   });
+});
+
+// ==================== tasks edit ====================
+
+test('tasks edit updates every field and converts the duration pickers', async () => {
+  const engine = new Engine();
+  engine.work = mkdtempSync(join(tmpdir(), 'marvin-test-'));
+  engine.config = mockConfig(
+    {
+      'a1': { enabled: true, model: 'openai/gpt-4o-mini', channels: {} },
+      'a2': { enabled: true, model: 'openai/gpt-4o-mini', channels: {} },
+    },
+    { 'my-task': { enabled: true, agent: 'a1', schedule: 3600, continuous: false } },
+  );
+
+  const ppath = join(engine.work, 'tasks', 'my-task', 'TASK.md');
+  taskPromptSnippet = 'new prompt';
+
+  const cmd = new TasksCommand(engine, ['edit', 'my-task']);
+  // agent, schedule unit/value, enabled, continuous, maxSteps,
+  // timeout unit/value, minContentChars
+  answers = ['a2', 'h', '2', '', '', '5', 'm', '15', '500'];
+  await cmd.execEdit();
+
+  expect(engine.config.tasks!['my-task']).toEqual({
+    enabled: true,
+    agent: 'a2',
+    schedule: 7200,
+    continuous: false,
+    maxSteps: 5,
+    runTimeoutMs: 900_000,
+    minContentChars: 500,
+  });
+
+  // the prompt was rewritten with the editor text
+  expect(readFileSync(ppath, 'utf8').trim()).toBe('new prompt');
+
+  // persisted to marvin.json
+  const saved = JSON.parse(readFileSync(join(engine.work, 'marvin.json'), 'utf8')) as Config;
+  expect(saved.tasks['my-task']).toEqual(engine.config.tasks!['my-task']!);
+
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('tasks edit keeps the stored values when every prompt is accepted', async () => {
+  const engine = new Engine();
+  engine.work = mkdtempSync(join(tmpdir(), 'marvin-test-'));
+  const current = {
+    enabled: true,
+    agent: 'a1',
+    schedule: 5400,
+    continuous: true,
+    maxSteps: 7,
+    runTimeoutMs: 120_000,
+    minContentChars: 3,
+  };
+  engine.config = mockConfig(
+    { 'a1': { enabled: true, model: 'openai/gpt-4o-mini', channels: {} } },
+    { 'my-task': { ...current } },
+  );
+
+  const ppath = join(engine.work, 'tasks', 'my-task', 'TASK.md');
+  mkdirSync(join(engine.work, 'tasks', 'my-task'), { recursive: true });
+  writeFileSync(ppath, 'keep me\n');
+  taskPromptSnippet = 'keep me';
+
+  // agent, schedule unit/value, enabled, continuous, maxSteps,
+  // timeout unit/value, minContentChars (5400s = 90m, 120000ms = 2m)
+  answers = ['a1', '', '90', '', '', '7', '', '2', '3'];
+  await new TasksCommand(engine, ['edit', 'my-task']).execEdit();
+
+  // no rounding drift, and the prompt file is untouched
+  expect(engine.config.tasks!['my-task']).toEqual(current);
+  expect(readFileSync(ppath, 'utf8')).toBe('keep me\n');
+
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('tasks edit clears run limits set back to their defaults', async () => {
+  const engine = new Engine();
+  engine.work = mkdtempSync(join(tmpdir(), 'marvin-test-'));
+  engine.config = mockConfig(
+    { 'a1': { enabled: true, model: 'openai/gpt-4o-mini', channels: {} } },
+    {
+      'my-task': {
+        enabled: true,
+        agent: 'a1',
+        schedule: 3600,
+        continuous: false,
+        maxSteps: 5,
+        runTimeoutMs: 900_000,
+        minContentChars: 500,
+      },
+    },
+  );
+
+  // agent, schedule unit/value, enabled, continuous, maxSteps,
+  // timeout unit/value, minContentChars (20 steps and 30 minutes are defaults)
+  answers = ['a1', '', '1', '', '', '20', '', '30', '0'];
+  await new TasksCommand(engine, ['edit', 'my-task']).execEdit();
+
+  expect(engine.config.tasks!['my-task']).toEqual({
+    enabled: true,
+    agent: 'a1',
+    schedule: 3600,
+    continuous: false,
+  });
+
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('tasks edit reschedules the task when the engine is running', async () => {
+  const engine = new Engine();
+  engine.state = 'exec';
+  engine.work = mkdtempSync(join(tmpdir(), 'marvin-test-'));
+  engine.config = mockConfig(
+    { 'a1': { enabled: true, model: 'openai/gpt-4o-mini', channels: {} } },
+    { 'my-task': { enabled: true, agent: 'a1', schedule: 60 } },
+  );
+  engine.agents['a1'] = new Agent(engine, {
+    id: 'a1',
+    enabled: true,
+    identity: '',
+    channels: {},
+    model: {} as never,
+  });
+
+  mkdirSync(join(engine.work, 'tasks', 'my-task'), { recursive: true });
+  writeFileSync(join(engine.work, 'tasks', 'my-task', 'TASK.md'), 'run\n');
+  taskPromptSnippet = 'run';
+
+  answers = ['a1', '', '1', '', '', '20', '', '30', '0'];
+  await new TasksCommand(engine, ['edit', 'my-task']).execEdit();
+
+  expect(engine.tasks['my-task']).toBeDefined();
+  expect(engine.tasks['my-task']!.timeout).not.toBeNull();
+
+  clearTimeout(engine.tasks['my-task']!.timeout!);
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('tasks edit refuses an unknown task', async () => {
+  const engine = new Engine();
+  engine.work = mkdtempSync(join(tmpdir(), 'marvin-test-'));
+  const tasks = { 'my-task': { enabled: true, agent: 'a1', schedule: 60 } };
+  engine.config = mockConfig(
+    { 'a1': { enabled: true, model: 'openai/gpt-4o-mini', channels: {} } },
+    tasks,
+  );
+
+  answers = [];
+  await new TasksCommand(engine, ['edit', 'ghost']).execEdit();
+
+  expect(engine.config.tasks).toEqual(tasks);
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+// ==================== tasks drop ====================
+
+test('tasks drop removes the config entry and the saved prompt', async () => {
+  const engine = new Engine();
+  engine.work = mkdtempSync(join(tmpdir(), 'marvin-test-'));
+  engine.config = mockConfig(
+    { 'a1': { enabled: true, model: 'openai/gpt-4o-mini', channels: {} } },
+    { 'my-task': { enabled: true, agent: 'a1', schedule: 60 } },
+  );
+
+  mkdirSync(join(engine.work, 'tasks', 'my-task'), { recursive: true });
+  writeFileSync(join(engine.work, 'tasks', 'my-task', 'TASK.md'), 'run\n');
+
+  answers = ['y'];
+  await new TasksCommand(engine, ['drop', 'my-task']).execDrop();
+
+  expect(engine.config.tasks!['my-task']).toBeUndefined();
+  expect(existsSync(join(engine.work, 'tasks', 'my-task'))).toBe(false);
+
+  const saved = JSON.parse(readFileSync(join(engine.work, 'marvin.json'), 'utf8')) as Config;
+  expect(saved.tasks['my-task']).toBeUndefined();
+
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('tasks drop exits without changes when cancelled', async () => {
+  const engine = new Engine();
+  engine.work = mkdtempSync(join(tmpdir(), 'marvin-test-'));
+  engine.config = mockConfig(
+    { 'a1': { enabled: true, model: 'openai/gpt-4o-mini', channels: {} } },
+    { 'my-task': { enabled: true, agent: 'a1', schedule: 60 } },
+  );
+
+  // picked from the dropdown and passed as the task name
+  answers = ['cancel'];
+  await new TasksCommand(engine, ['drop']).execDrop();
+  await new TasksCommand(engine, ['drop', 'quit']).execDrop();
+
+  expect(engine.config.tasks!['my-task']).toBeDefined();
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('tasks drop stops the runtime task when the engine is running', async () => {
+  const engine = new Engine();
+  engine.state = 'exec';
+  engine.work = mkdtempSync(join(tmpdir(), 'marvin-test-'));
+  engine.config = mockConfig(
+    { 'a1': { enabled: true, model: 'openai/gpt-4o-mini', channels: {} } },
+    { 'my-task': { enabled: true, agent: 'a1', schedule: 60, input: 'run' } },
+  );
+  engine.agents['a1'] = new Agent(engine, {
+    id: 'a1',
+    enabled: true,
+    identity: '',
+    channels: {},
+    model: {} as never,
+  });
+  engine.postTask('my-task', engine.config.tasks!['my-task']!);
+  expect(engine.tasks['my-task']).toBeDefined();
+
+  answers = ['y'];
+  await new TasksCommand(engine, ['drop', 'my-task']).execDrop();
+
+  expect(engine.tasks['my-task']).toBeUndefined();
+  expect(engine.config.tasks!['my-task']).toBeUndefined();
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('tasks help lists edit and drop', async () => {
+  const { lines, restore } = captureLogger();
+  try {
+    await new TasksCommand(new Engine(), ['help']).exec();
+    const out = lines.join('\n');
+    expect(out).toContain('edit');
+    expect(out).toContain('drop');
+  } finally {
+    restore();
+  }
 });

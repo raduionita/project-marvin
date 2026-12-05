@@ -157,6 +157,8 @@ bun run src/marvin.ts agents edit <agentId>
 # Manage tasks
 bun run src/marvin.ts tasks list
 bun run src/marvin.ts tasks add
+bun run src/marvin.ts tasks edit <taskId>
+bun run src/marvin.ts tasks drop
 
 # Manage Model Context Protocol (MCP) servers
 bun run src/marvin.ts mcps list
@@ -195,7 +197,7 @@ Long-term memory (the `memory_remember` tool, `~/.marvin/agents/<agent>/memories
 
 Each task can also bound a run: `maxSteps` (1-100, default 20), `runTimeoutMs` (60s-1h, default 30min) and `minContentChars` (default 0). A task result is only delivered when the run completed, produced non-empty content, and reached `minContentChars` — partial (step/time-limited) or empty results are logged and never published.
 
-Task changes are picked up automatically: the daemon watches `~/.marvin/marvin.json` and reloads after a short debounce. `tasks add` schedules immediately when it runs inside a loaded engine; from the CLI it writes the config and the daemon watcher takes over. Each run is delivered as one live `plan` message: one task per agent loop step, with the final answer as the last task.
+Task changes are picked up automatically: the daemon watches `~/.marvin/marvin.json` and reloads after a short debounce. `tasks add`, `tasks edit` and `tasks drop` schedule/update/stop immediately when they run inside a loaded engine; from the CLI they write the config and the daemon watcher takes over. `tasks edit` prompts for every field with the current value pre-filled (the agent is a dropdown and the schedule/run timeout use a seconds/minutes/hours picker that is converted back to seconds/milliseconds), and `tasks drop` removes the config entry and its saved `TASK.md`. Each run is delivered as one live `plan` message: one task per agent loop step, with the final answer as the last task.
 
 ### Channels
 

@@ -759,6 +759,17 @@ export default class Engine {
     return runtime;
   }
 
+  // remove one runtime task (shared by `tasks drop`); the config entry is the
+  // caller's concern, so this only stops and forgets the scheduled task
+  dropTask(taskId: string): void {
+    logger.debug('[Engine.dropTask]', taskId);
+    const task = this.tasks[taskId];
+    if (!task) return;
+
+    if (task.timeout) clearTimeout(task.timeout);
+    delete this.tasks[taskId];
+  }
+
   async dropAgents() {
     logger.debug('[Engine.dropAgents]', 'dropping agents...');
     this.agents = {};
