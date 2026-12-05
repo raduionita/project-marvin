@@ -26,7 +26,9 @@ export default class Engine {
   public reloading: boolean = false;
   public reloadPending: boolean = false;
 
-  public config: Config = constants.DEFAULT_CONFIG as Config;
+  // clone the defaults so one engine's in-place config edits (config_write,
+  // tests) never leak into DEFAULT_CONFIG or other engine instances
+  public config: Config = structuredClone(constants.DEFAULT_CONFIG) as Config;
 
   // TODO: later consider moving browser, http, watch (file watcher) to a separate group "systems"
   public systems: Record<string, System> = {};

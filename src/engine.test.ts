@@ -28,6 +28,16 @@ function buildEngine(): Engine {
   return engine;
 }
 
+test('each engine gets an independent copy of the default config', () => {
+  const one = new Engine();
+  const two = new Engine();
+
+  one.config.settings.name = 'changed';
+
+  expect(two.config.settings.name).toBe('marvin');
+  expect(constants.DEFAULT_CONFIG.settings.name).toBe('marvin');
+});
+
 function chatWith(messages: Chat['messages']): Chat {
   return { id: 'c', title: '', thinking: false, messages, call: 'auto', updated: Date.now() };
 }
