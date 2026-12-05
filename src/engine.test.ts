@@ -2,10 +2,11 @@ import { test, expect } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
-import Engine, { formatOnlineNotice } from './engine.js';
+import Engine from './engine.js';
+import { formatNotification } from './helpers/index.js';
 import { Mcp } from './mcp.js';
 import { Logger } from './logger.js';
-import { Chat, Config, Message, Task, Tool, ToolMeta } from './types.js';
+import { Chat, Config, Message, Plan, PlanRef, RunEvent, Task, Tool, ToolMeta } from './types.js';
 import { Agent } from './agent.js';
 import * as constants from './constants.js';
 import BrowserSystem from './systems/browser.js';
@@ -256,6 +257,117 @@ test('loadTasks propagates continuous from config', async () => {
   expect(engine.tasks['cont-on']!.continuous).toBe(true);
   expect(engine.tasks['cont-absent']!.continuous).toBe(false);
   expect(engine.tasks['cont-off']!.continuous).toBe(false);
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('registerTask creates and schedules a task while the engine runs', () => {
+  const engine = buildEngine();
+  engine.agents['marvin'] = new Agent(engine, {
+    id: 'marvin',
+    enabled: true,
+    identity: '',
+    channels: {},
+    model: {} as never,
+  });
+  engine.state = 'exec';
+
+  const task = engine.postTask('fresh', { enabled: true, agent: 'marvin', schedule: 60, input: 'x' });
+
+  expect(task).toBeDefined();
+  expect(engine.tasks['fresh']).toBe(task!);
+  expect(task!.schedule).toBe(60_000);
+  expect(task!.timeout).not.toBeNull();
+
+  clearTimeout(task!.timeout!);
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('registerTask replaces the previous timer instead of duplicating it', () => {
+  const engine = buildEngine();
+  engine.agents['marvin'] = new Agent(engine, {
+    id: 'marvin',
+    enabled: true,
+    identity: '',
+    channels: {},
+    model: {} as never,
+  });
+  engine.state = 'exec';
+
+  const first = engine.postTask('fresh', { enabled: true, agent: 'marvin', schedule: 60, input: 'x' })!;
+  const firstTimer = first.timeout;
+  const second = engine.postTask('fresh', { enabled: true, agent: 'marvin', schedule: 60, input: 'x' })!;
+
+  expect(second.timeout).not.toBe(firstTimer);
+  expect(Object.keys(engine.tasks).filter(id => id === 'fresh').length).toBe(1);
+
+  clearTimeout(second.timeout!);
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('registerTask registers without scheduling when the engine is not running', () => {
+  const engine = buildEngine();
+  engine.agents['marvin'] = new Agent(engine, {
+    id: 'marvin',
+    enabled: true,
+    identity: '',
+    channels: {},
+    model: {} as never,
+  });
+
+  const task = engine.postTask('idle', { enabled: true, agent: 'marvin', schedule: 60, input: 'x' });
+
+  expect(task).toBeDefined();
+  expect(engine.tasks['idle']).toBe(task!);
+  expect(task!.timeout).toBeNull();
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('registerTask ignores a task whose agent does not exist', () => {
+  const engine = buildEngine();
+  engine.state = 'exec';
+
+  const task = engine.postTask('ghost', { enabled: true, agent: 'nope', schedule: 60, input: 'x' });
+
+  expect(task).toBeUndefined();
+  expect(engine.tasks['ghost']).toBeUndefined();
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('execReload re-reads marvin.json before rebuilding', async () => {
+  const engine = buildEngine();
+  engine.state = 'exec';
+  writeFileSync(join(engine.work, 'marvin.json'), JSON.stringify({
+    settings: { name: 'marvin', host: '127.0.0.1', port: 7331, logLevel: 'info', apiToken: 'changeme' },
+    channels: {},
+    models: {},
+    agents: {},
+    tasks: { fresh: { enabled: true, agent: 'marvin', schedule: 60, input: 'x' } },
+    mcps: {},
+  }));
+
+  let execCalled = false;
+  engine.drop = async () => { engine.state = 'none'; };
+  engine.exec = async () => { execCalled = true; };
+
+  await engine.execReload();
+
+  expect(engine.config.tasks['fresh']).toBeDefined();
+  expect(execCalled).toBe(true);
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('execReload keeps the current config when marvin.json is invalid', async () => {
+  const engine = buildEngine();
+  engine.state = 'exec';
+  engine.config.tasks = { keep: { enabled: true, agent: 'marvin', schedule: 60, input: 'x' } };
+  writeFileSync(join(engine.work, 'marvin.json'), '{ not json');
+
+  engine.drop = async () => { engine.state = 'none'; };
+  engine.exec = async () => {};
+
+  await engine.execReload();
+
+  expect(engine.config.tasks['keep']).toBeDefined();
   rmSync(engine.work, { recursive: true, force: true });
 });
 
@@ -713,6 +825,46 @@ test('execTask publishes a result that passes the guard', async () => {
 
   expect(posts).toEqual(['the finished article']);
   clearTimeout(engine.tasks['ok']!.timeout!);
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('execTask publishes through the plan and skips the fallback message', async () => {
+  const engine = buildEngine();
+  engine.state = 'exec';
+  const agent = new Agent(engine, { id: 'marvin', enabled: true, identity: '', channels: { test: 'C1' }, model: {} as never });
+  engine.agents['marvin'] = agent;
+
+  const started: Plan[] = [];
+  const updates: Plan[] = [];
+  let fallbacks = 0;
+  engine.channels['test'] = {
+    sendMessage: async () => { fallbacks++; return { ts: '1', ok: true, error: '' }; },
+    startPlan: async (plan: Plan) => { started.push(plan); return { ok: true, ref: { channel: 'C1', messageId: 'm1' } }; },
+    updatePlan: async (_ref: PlanRef, plan: Plan) => { updates.push(plan); return { ok: true }; },
+  } as never;
+
+  agent.sendChat = async (_chatId, _message, _memorize, _maxSteps, _runTimeoutMs, onEvent) => {
+    await onEvent?.({ step: 1, status: 'in_progress', title: 'Step 1' });
+    await onEvent?.({ step: 1, status: 'complete', title: 'Step 1' });
+    return { content: 'final answer', steps: 1, usage: 0 };
+  };
+
+  engine.tasks['plan'] = {
+    id: 'plan', enabled: true, type: 'task', agent, schedule: 60_000, timeout: null, input: 'x',
+  };
+
+  await engine.execTask('plan');
+
+  expect(started.length).toBe(1);
+  expect(started[0]!.title).toBe('marvin · plan');
+  expect(updates.length).toBeGreaterThan(0);
+  const final = updates.at(-1)!;
+  expect(final.tasks.at(-1)!.id).toBe('result');
+  expect(final.tasks.at(-1)!.status).toBe('complete');
+  expect(final.tasks.at(-1)!.output).toBe('final answer');
+  expect(fallbacks).toBe(0);
+
+  clearTimeout(engine.tasks['plan']!.timeout!);
   rmSync(engine.work, { recursive: true, force: true });
 });
 
@@ -1355,7 +1507,7 @@ test('notify reaches every channel and tolerates failures', async () => {
   const engine = buildEngine();
 
   // no channels loaded: nothing to post to
-  expect(await engine.notify('hello')).toBe(false);
+  expect(await engine.sendNotification('hello')).toBe(false);
 
   const sent: string[] = [];
   engine.channels['slack'] = {
@@ -1371,21 +1523,21 @@ test('notify reaches every channel and tolerates failures', async () => {
     },
   } as never;
 
-  expect(await engine.notify('online')).toBe(true);
+  expect(await engine.sendNotification('online')).toBe(true);
   expect(sent).toEqual(['slack:online', 'telegram:online']);
 
   // a throwing channel is swallowed and does not stop the others
   engine.channels['slack'] = { notify: async () => { throw new Error('down'); } } as never;
   engine.channels['telegram'] = { notify: async () => false } as never;
-  expect(await engine.notify('again')).toBe(false);
+  expect(await engine.sendNotification('again')).toBe(false);
 
   // channels without notify support are skipped
   engine.channels = { legacy: {} as never };
-  expect(await engine.notify('legacy')).toBe(false);
+  expect(await engine.sendNotification('legacy')).toBe(false);
 });
 
-test('formatOnlineNotice lists agents, task counts, and the start time', () => {
-  const notice = formatOnlineNotice(
+test('formatNotification lists agents, task counts, and the start time', () => {
+  const notice = formatNotification(
     '1.0.3',
     ['researcher', 'marvin'],
     { total: 4, enabled: 3 },
@@ -1401,9 +1553,9 @@ test('formatOnlineNotice lists agents, task counts, and the start time', () => {
   ].join('\n'));
 });
 
-test('formatOnlineNotice handles an empty engine and fully enabled tasks', () => {
-  expect(formatOnlineNotice('1.0.0', [], { total: 0, enabled: 0 })).toContain('- No agents loaded\n- No tasks configured');
-  expect(formatOnlineNotice('1.0.0', ['marvin'], { total: 2, enabled: 2 })).toContain('- Agent: **1** (marvin)\n- Tasks: **2 enabled**');
+test('formatNotification handles an empty engine and fully enabled tasks', () => {
+  expect(formatNotification('1.0.0', [], { total: 0, enabled: 0 })).toContain('- No agents loaded\n- No tasks configured');
+  expect(formatNotification('1.0.0', ['marvin'], { total: 2, enabled: 2 })).toContain('- Agent: **1** (marvin)\n- Tasks: **2 enabled**');
 });
 
 test('exec posts the formatted online notice', async () => {
@@ -1417,7 +1569,7 @@ test('exec posts the formatted online notice', async () => {
   });
 
   const sent: string[] = [];
-  engine.notify = async (text: string) => {
+  engine.sendNotification = async (text: string) => {
     sent.push(text);
     return true;
   };

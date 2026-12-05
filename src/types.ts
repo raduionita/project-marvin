@@ -142,6 +142,16 @@ export abstract class Channel {
   // this channel. each channel decides where that notice belongs (for slack:
   // the app's own DM); false means the notice was not delivered.
   abstract notify(text: string): Promise<boolean>;
+
+  // optional structured progress support (slack plan block). channels that do
+  // not implement it return ok:false and callers fall back to sendMessage.
+  startPlan(plan: Plan, message: Message): Promise<PlanResult> {
+    return Promise.resolve({ ok: false, error: 'plan not supported' });
+  }
+
+  updatePlan(ref: PlanRef, plan: Plan): Promise<PlanResult> {
+    return Promise.resolve({ ok: false, error: 'plan not supported' });
+  }
 }
 
 // skill meta data, populated on engine load. The .md content itself is loaded
@@ -292,4 +302,43 @@ export interface Result {
   // true when the run stopped at maxSteps or its time budget, so the content
   // is a partial answer and must not be published as a finished result
   truncated?: boolean;
+}
+
+// structured run progress (one plan message per run, tasks per loop step)
+export type PlanStatus = 'pending' | 'in_progress' | 'complete' | 'error';
+
+export interface PlanTask {
+  id: string;
+  title: string;
+  status: PlanStatus;
+  details?: string;
+  output?: string;
+}
+
+export interface Plan {
+  // stable for the whole run (used as the slack block_id)
+  id: string;
+  title: string;
+  tasks: PlanTask[];
+}
+
+// identifies an already posted plan message so it can be updated in place
+export interface PlanRef {
+  channel?: string;
+  messageId: string;
+}
+
+export interface PlanResult {
+  ok: boolean;
+  error?: string;
+  ref?: PlanRef;
+}
+
+// one agent loop step event, emitted by Agent.sendChat
+export interface RunEvent {
+  step: number;
+  status: PlanStatus;
+  title: string;
+  details?: string;
+  output?: string;
 }

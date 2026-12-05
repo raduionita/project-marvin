@@ -1,7 +1,7 @@
 import { join } from "path";
 import { existsSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "fs";
 
-import logger, { formatTimestamp } from './logger.js';
+import logger from './logger.js';
 import { listSystems, loadSystem } from "./systems";
 import { Command, Config, Channel, Tool, Model, System, Task, Message, Skill, ToolMeta } from "./types";
 import { Agent } from './agent.js';
@@ -12,47 +12,19 @@ import { Mcp, McpTool, makeMcpToolName } from "./mcp";
 import { listSkills, loadSkill } from "./skills/index.js";
 import { listModels } from "./models/index.js";
 import type BrowserSystem from "./systems/browser.js";
-import { readVersion } from './helpers/index.js';
+import { readVersion, formatNotification, mergeConfig, tryJsonParse } from './helpers/index.js';
 import { execCommand } from './commands/index.js';
-
-const ONLINE_NOTICE_MAX_AGENTS = 4;
-
-export function formatOnlineNotice(
-  version: string,
-  agentIds: string[],
-  tasks: { total: number; enabled: number },
-  now: Date = new Date(),
-): string {
-  const ids = [...agentIds].sort();
-  const visible = ids.slice(0, ONLINE_NOTICE_MAX_AGENTS);
-  const hidden = ids.length - visible.length;
-  const agentLabel = ids.length === 1 ? 'Agent' : 'Agents';
-  const agentLine = ids.length === 0
-    ? '- No agents loaded'
-    : `- ${agentLabel}: **${ids.length}** (${visible.join(', ')}${hidden > 0 ? `, +${hidden} more` : ''})`;
-
-  let taskLine: string;
-  if (tasks.total === 0) {
-    taskLine = '- No tasks configured';
-  } else if (tasks.enabled === tasks.total) {
-    taskLine = `- Tasks: **${tasks.enabled} enabled**`;
-  } else {
-    taskLine = `- Tasks: **${tasks.enabled} enabled** of ${tasks.total} total`;
-  }
-
-  return [
-    `**Marvin v${version} is online**`,
-    '',
-    agentLine,
-    taskLine,
-    `- Started: ${formatTimestamp(now).replace('T', ' ')} UTC`,
-  ].join('\n');
-}
+import { PlanRun, PlanTarget } from './plan.js';
 
 export default class Engine {
   public state: 'none' | 'load' | 'exec' | 'drop' = 'none';
   // runtime pause: in-flight runs finish, no new runs are scheduled
   public paused: boolean = false;
+
+  // config file watcher -> debounced, serialized reload
+  public reloadTimer: ReturnType<typeof setTimeout> | null = null;
+  public reloading: boolean = false;
+  public reloadPending: boolean = false;
 
   public config: Config = constants.DEFAULT_CONFIG as Config;
 
@@ -121,8 +93,7 @@ export default class Engine {
     this.state = 'none';
   }
 
-  async exec() {
-    logger.debug('[Engine.exec]', '----------------------------------------------------------------');
+  async exec(notify = true) {
     logger.debug('[Engine.exec]', 'state:', this.state);
 
     // force load if not loaded
@@ -147,13 +118,16 @@ export default class Engine {
 
     this.state = 'exec';
 
-    // tell every channel the engine is up (startup, reload, post-update restart)
-    const enabledTasks = Object.values(this.tasks).filter(t => t.enabled).length;
-    await this.notify(formatOnlineNotice(
-      readVersion(this.root),
-      Object.keys(this.agents),
-      { total: Object.keys(this.tasks).length, enabled: enabledTasks },
-    ));
+    // tell every channel the engine is up (startup, post-update restart); a
+    // config reload must not spam the owner on every marvin.json save
+    if (notify) {
+      const tasks = Object.values(this.tasks).filter(t => t.enabled).length;
+      await this.sendNotification(formatNotification(
+        readVersion(this.root),
+        Object.keys(this.agents),
+        { total: Object.keys(this.tasks).length, enabled: tasks },
+      ));
+    }
   }
 
   // stop scheduling new task runs; a run already in flight is allowed to finish
@@ -200,16 +174,16 @@ export default class Engine {
 
   // best-effort notice on every loaded channel; a missing/broken channel must
   // never break a run, and the engine stays ignorant of channel specifics
-  async notify(text: string): Promise<boolean> {
+  async sendNotification(text: string): Promise<boolean> {
     const channels = Object.entries(this.channels);
     if (!channels.length) {
-      logger.debug('[Engine.notify]', 'no channels loaded, skipping');
+      logger.debug('[Engine.sendNotification]', 'no channels loaded, skipping');
       return false;
     }
 
     const results = await Promise.all(channels.map(async ([name, channel]) => {
       if (typeof channel.notify !== 'function') {
-        logger.warn('[Engine.notify]', `channel ${name} does not support notifications`);
+        logger.warn('[Engine.sendNotification]', `channel ${name} does not support notifications`);
         return false;
       }
 
@@ -220,10 +194,10 @@ export default class Engine {
 
       try {
         const sent = await Promise.race([channel.notify(text), timeout]);
-        if (!sent) logger.warn('[Engine.notify]', `channel ${name} did not deliver the notice`);
+        if (!sent) logger.warn('[Engine.sendNotification]', `channel ${name} did not deliver the notice`);
         return sent;
       } catch (err) {
-        logger.warn('[Engine.notify]', `channel ${name} notice failed:`, (err as Error).message);
+        logger.warn('[Engine.sendNotification]', `channel ${name} notice failed:`, (err as Error).message);
         return false;
       } finally {
         if (timer) clearTimeout(timer);
@@ -254,7 +228,7 @@ export default class Engine {
       logger.warn('[Engine.execUpdateCheck]', 'update check failed:', (err as Error).message);
     } finally {
       task.running = false;
-      if (!this.paused) this.schedule(task, task.schedule, taskId);
+      if (this.tasks[taskId] === task && !this.paused) this.schedule(task, task.schedule, taskId);
     }
   }
 
@@ -691,74 +665,94 @@ export default class Engine {
 
     // config tasks
     for (const [taskId, task] of Object.entries(this.config.tasks || {})) {
-      const agent = this.agents[task.agent || marvinId];
-      if (!agent) {
-        logger.error('[Engine.loadTasks]', `agent not found for task "${taskId}": ${task.agent || marvinId}, skipping`);
-        continue;
-      }
-
-      // config schedules are seconds (`tasks add`, marvin.json, docs); clamp
-      // to 1s minimum so 0/negative values can never spin the timer
-      const rawSchedule = Number(task.schedule);
-      const scheduleSeconds = Number.isFinite(rawSchedule) && rawSchedule > 0
-        ? Math.max(constants.TASK_SCHEDULE_MIN_SECONDS, Math.floor(rawSchedule))
-        : constants.TASK_SCHEDULE_DEFAULT_SECONDS;
-      const schedule = scheduleSeconds * 1000;
-      let enabled = task.enabled;
-
-      if (!Number.isFinite(rawSchedule) || rawSchedule <= 0) {
-        logger.warn('[Engine.loadTasks]', `task "${taskId}" has an invalid schedule, using ${scheduleSeconds}s`);
-      }
-
-      // task input: string prompt, file path, or TASK.md in the workspace
-      let input = task.input;
-      if (input && !input.endsWith('.md')) {
-        // continue as is, input is a string
-      } else if (input && existsSync(input)) {
-        input = readFileSync(input, 'utf8').trim();
-      } else if (existsSync(join(this.work, 'tasks', taskId, 'TASK.md'))) {
-        input = readFileSync(join(this.work, 'tasks', taskId, 'TASK.md'), 'utf8').trim();
-      }
-
-      if (!input) {
-        logger.warn('[Engine.loadTasks]', `no input found for task "${taskId}", disabling`);
-        enabled = false;
-      }
-
-      // optional per-run limits, clamped so a bad config can't hang the task
-      // or spend the whole context budget in a single run
-      const clamp = (value: number | undefined, min: number, max: number): number | undefined =>
-        value === undefined ? undefined : Math.min(Math.max(Math.floor(value), min), max);
-
-      const maxSteps = clamp(task.maxSteps, constants.TASK_MAX_STEPS_MIN, constants.TASK_MAX_STEPS_MAX);
-      const runTimeoutMs = clamp(task.runTimeoutMs, constants.TASK_RUN_TIMEOUT_MIN_MS, constants.TASK_RUN_TIMEOUT_MAX_MS) ?? constants.TASK_RUN_TIMEOUT_MS;
-      const minContentChars = clamp(task.minContentChars, constants.TASK_MIN_CONTENT_MIN, constants.TASK_MIN_CONTENT_MAX) ?? 0;
-
-      // add task to the engine
-      this.tasks[taskId] = {
-        id: taskId,
-        enabled: enabled,
-        type: task.type || 'task',
-        agent: agent,
-        schedule: schedule,
-        timeout: null,
-        input: input,
-        continuous: task.continuous === true,
-        maxSteps: maxSteps,
-        runTimeoutMs: runTimeoutMs,
-        minContentChars: minContentChars,
-      } as Task;
-
-      const extras = [
-        task.continuous === true ? 'continuous' : '',
-        maxSteps !== undefined ? `maxSteps ${maxSteps}` : '',
-        minContentChars > 0 ? `minContent ${minContentChars}` : '',
-      ].filter(Boolean).join(', ');
-
-      logger.info('[Engine.loadTasks]', `task "${taskId}" created (agent ${agent.id}${extras ? `, ${extras}` : ''})`);
+      this.postTask(taskId, task);
     }
 
     logger.debug('[Engine.loadTasks]', `[${Object.keys(this.tasks).join(',')}]`);
+  }
+
+  // create (or replace) one runtime task from its config entry and schedule it
+  // when the engine is running (shared by loadTasks and `tasks add`)
+  postTask(taskId: string, task: Config['tasks'][string]): Task | undefined {
+    const marvinId = this.config.settings.name;
+    const agent = this.agents[task.agent || marvinId];
+    if (!agent) {
+      logger.error('[Engine.registerTask]', `agent not found for task "${taskId}": ${task.agent || marvinId}, skipping`);
+      return undefined;
+    }
+
+    // replacing a task must not leave its old timer running
+    if (this.tasks[taskId]?.timeout) clearTimeout(this.tasks[taskId]!.timeout!);
+
+    // config schedules are seconds (`tasks add`, marvin.json, docs); clamp
+    // to 1s minimum so 0/negative values can never spin the timer
+    const rawSchedule = Number(task.schedule);
+    const scheduleSeconds = Number.isFinite(rawSchedule) && rawSchedule > 0
+      ? Math.max(constants.TASK_SCHEDULE_MIN_SECONDS, Math.floor(rawSchedule))
+      : constants.TASK_SCHEDULE_DEFAULT_SECONDS;
+    const schedule = scheduleSeconds * 1000;
+    let enabled = task.enabled;
+
+    if (!Number.isFinite(rawSchedule) || rawSchedule <= 0) {
+      logger.warn('[Engine.registerTask]', `task "${taskId}" has an invalid schedule, using ${scheduleSeconds}s`);
+    }
+
+    // task input: string prompt, file path, or TASK.md in the workspace
+    let input = task.input;
+    if (input && !input.endsWith('.md')) {
+      // continue as is, input is a string
+    } else if (input && existsSync(input)) {
+      input = readFileSync(input, 'utf8').trim();
+    } else if (existsSync(join(this.work, 'tasks', taskId, 'TASK.md'))) {
+      input = readFileSync(join(this.work, 'tasks', taskId, 'TASK.md'), 'utf8').trim();
+    }
+
+    if (!input) {
+      logger.warn('[Engine.registerTask]', `no input found for task "${taskId}", disabling`);
+      enabled = false;
+    }
+
+    // optional per-run limits, clamped so a bad config can't hang the task
+    // or spend the whole context budget in a single run
+    const clamp = (value: number | undefined, min: number, max: number): number | undefined =>
+      value === undefined ? undefined : Math.min(Math.max(Math.floor(value), min), max);
+
+    const maxSteps = clamp(task.maxSteps, constants.TASK_MAX_STEPS_MIN, constants.TASK_MAX_STEPS_MAX);
+    const runTimeoutMs = clamp(task.runTimeoutMs, constants.TASK_RUN_TIMEOUT_MIN_MS, constants.TASK_RUN_TIMEOUT_MAX_MS) ?? constants.TASK_RUN_TIMEOUT_MS;
+    const minContentChars = clamp(task.minContentChars, constants.TASK_MIN_CONTENT_MIN, constants.TASK_MIN_CONTENT_MAX) ?? 0;
+
+    // add task to the engine
+    const runtime = {
+      id: taskId,
+      enabled: enabled,
+      type: task.type || 'task',
+      agent: agent,
+      schedule: schedule,
+      timeout: null,
+      input: input,
+      continuous: task.continuous === true,
+      maxSteps: maxSteps,
+      runTimeoutMs: runTimeoutMs,
+      minContentChars: minContentChars,
+    } as Task;
+
+    this.tasks[taskId] = runtime;
+
+    const extras = [
+      task.continuous === true ? 'continuous' : '',
+      maxSteps !== undefined ? `maxSteps ${maxSteps}` : '',
+      minContentChars > 0 ? `minContent ${minContentChars}` : '',
+    ].filter(Boolean).join(', ');
+
+    logger.info('[Engine.registerTask]', `task "${taskId}" created (agent ${agent.id}${extras ? `, ${extras}` : ''})`);
+
+    // a running engine schedules the task right away; `tasks add` in the CLI
+    // runs before/without an engine, so the config watcher reloads the daemon
+    if (this.state === 'exec' && !this.paused && runtime.enabled) {
+      this.schedule(runtime, runtime.schedule, taskId);
+    }
+
+    return runtime;
   }
 
   async dropAgents() {
@@ -896,14 +890,60 @@ export default class Engine {
     return task.timeout;
   }
 
-  // drop and re-exec the engine
+  // drop and re-exec the engine; a reload never announces itself as "online"
   async execReload() {
     logger.debug('[Engine.execReload]');
+
+    // pick up marvin.json changes (tasks add, manual edits) before rebuilding
+    const cpath = join(this.work, 'marvin.json');
+    if (existsSync(cpath)) {
+      try {
+        const data = tryJsonParse(readFileSync(cpath, 'utf8'));
+        if (data) {
+          this.config = mergeConfig(constants.DEFAULT_CONFIG as Config, data);
+        } else {
+          logger.warn('[Engine.execReload]', 'invalid marvin.json, keeping the current config');
+        }
+      } catch (err) {
+        logger.error('[Engine.execReload]', 'failed to read marvin.json:', err);
+      }
+    }
 
     // drop in reverse order
     await this.drop();
     // re-load & in dependency order and exec
-    await this.exec();
+    await this.exec(false);
+  }
+
+  // a config write (tasks add, manual marvin.json edit) asks for a reload.
+  // debounce bursts and serialize reloads so drop/exec cycles never interleave.
+  requestReload(): void {
+    if (this.reloadTimer) clearTimeout(this.reloadTimer);
+    this.reloadTimer = setTimeout(() => {
+      this.reloadTimer = null;
+      void this.runReload();
+    }, constants.WATCH_DEBOUNCE_MS);
+  }
+
+  protected async runReload(): Promise<void> {
+    if (this.reloading) {
+      this.reloadPending = true;
+      return;
+    }
+
+    this.reloading = true;
+    try {
+      logger.info('[Engine.requestReload]', 'config changed, reloading');
+      await this.execReload();
+    } catch (err) {
+      logger.error('[Engine.requestReload]', 'reload failed:', err);
+    } finally {
+      this.reloading = false;
+      if (this.reloadPending) {
+        this.reloadPending = false;
+        this.requestReload();
+      }
+    }
   }
 
   // monitors the state: checks agents and tasks, then reschedules itself
@@ -929,7 +969,7 @@ export default class Engine {
     } catch (err) {
       logger.error('[Engine.execMonitor]', `monitor pass failed:`, err);
     } finally {
-      if (!this.paused) this.schedule(task, task.schedule, taskId);
+      if (this.tasks[taskId] === task && !this.paused) this.schedule(task, task.schedule, taskId);
     }
   }
 
@@ -1081,8 +1121,8 @@ export default class Engine {
     const next = Math.min(Math.max(task.schedule * 2, constants.SWEEP_MIN_MS), constants.SWEEP_MAX_MS);
     task.schedule = removed > 0 ? constants.SWEEP_MIN_MS : next;
 
-    // re-schedule next execution
-    if (!this.paused) this.schedule(task, task.schedule, taskId);
+    // re-schedule next execution (unless a reload replaced this task)
+    if (this.tasks[taskId] === task && !this.paused) this.schedule(task, task.schedule, taskId);
   }
 
   // prompts the LLM with the task input, sends the result through channels, then reschedules
@@ -1139,6 +1179,20 @@ export default class Engine {
       // (default) start from a clean chat and never write one to disk.
       const chatId = task.continuous ? `task-${agent.id}-${taskId}` : undefined;
 
+      // one plan message per run and configured channel: every loop step is a
+      // task entry, and the final answer becomes the dedicated last entry
+      const targets: PlanTarget[] = [];
+      for (const [channelId, groupId] of Object.entries(agent.channels)) {
+        const channel = this.channels[channelId];
+        if (!channel) {
+          logger.warn('[Engine.execTask]', `channel ${channelId} not found, skipping`);
+          continue;
+        }
+        targets.push({ channel, group: groupId });
+      }
+
+      const plan = new PlanRun(`plan-${taskId}-${Date.now()}`, `${agent.id} · ${taskId}`, targets);
+
       // ! set task input as user message to LLM
       const result = await agent.sendChat(
         chatId,
@@ -1146,9 +1200,12 @@ export default class Engine {
         false,
         task.maxSteps ?? constants.DEFAULT_MAX_STEPS,
         task.runTimeoutMs ?? constants.TASK_RUN_TIMEOUT_MS,
+        event => plan.handle(event),
       );
+
       if (result.error) {
         logger.error('[Engine.execTask]', `no result from sendChat for task ${taskId}:`, result.error);
+        await plan.finish(undefined, result.error);
         return;
       }
 
@@ -1157,40 +1214,40 @@ export default class Engine {
       const content = (result.content || '').trim();
       const minContentChars = task.minContentChars ?? 0;
 
+      let skipped = '';
       if (result.truncated) {
-        logger.error('[Engine.execTask]', `task ${taskId} hit its step/time limit, skipping publish`);
-        return;
+        skipped = 'hit its step/time limit';
+      } else if (!content) {
+        skipped = 'produced an empty result';
+      } else if (content.length < minContentChars) {
+        skipped = `result too short (${content.length} < ${minContentChars})`;
       }
-      if (!content) {
-        logger.error('[Engine.execTask]', `task ${taskId} produced an empty result, skipping publish`);
-        return;
-      }
-      if (content.length < minContentChars) {
-        logger.error('[Engine.execTask]', `task ${taskId} result too short (${content.length} < ${minContentChars}), skipping publish`);
+
+      if (skipped) {
+        logger.error('[Engine.execTask]', `task ${taskId} ${skipped}, skipping publish`);
+        await plan.finish(undefined, skipped);
         return;
       }
 
-      // send final result through configured channels
-      for (const [channelId, groupId] of Object.entries(agent.channels)) {
+      // on success the plan is the only output; fall back to a plain message
+      // only when no structured plan could be posted
+      if (await plan.finish(content)) {
+        logger.info('[Engine.execTask]', `task ${taskId} published its plan`);
+        return;
+      }
+
+      for (const target of targets) {
         try {
-          const channel = this.channels[channelId];
-          // verify channel exists, warn if not, then skip
-          if (!channel) {
-            logger.warn('[Engine.execTask]', `channel ${channelId} not found, skipping`);
-            continue;
-          }
-
           // ! send message to the channel
-          const reply = await channel.sendMessage({ role: 'assistant', content: content, group: groupId, agent: agent.id, model: agent.model?.model } as Message);
+          const reply = await target.channel.sendMessage({ role: 'assistant', content: content, group: target.group, agent: agent.id, model: agent.model?.model } as Message);
           if (!reply.ok) {
-            logger.warn('[Engine.execTask]', `channel ${channelId} send failed, skipping`);
+            logger.warn('[Engine.execTask]', `channel ${target.group} send failed, skipping`);
             continue;
           }
 
-          // try to send, log error if failed, continue
-          logger.info('[Engine.execTask]', `message sent to channel ${channelId}:${groupId}`);
+          logger.info('[Engine.execTask]', `message sent to channel ${target.group}`);
         } catch (err) {
-          logger.error('[Engine.execTask]', `channel ${channelId} send failed:`, err);
+          logger.error('[Engine.execTask]', `channel ${target.group} send failed:`, err);
         }
       }
     } catch (err) {
@@ -1198,7 +1255,7 @@ export default class Engine {
       logger.error('[Engine.execTask]', `task ${taskId} failed:`, err);
     } finally {
       task.running = false;
-      if (!this.paused) this.schedule(task, task.schedule, taskId);
+      if (this.tasks[taskId] === task && !this.paused) this.schedule(task, task.schedule, taskId);
     }
   }
 }

@@ -3,7 +3,7 @@ import { join } from 'path';
 
 import type Engine from './engine.js';
 import logger from './logger.js';
-import type { Channel, Chat, Message, Model, Reply, Result, Tool, ToolMeta } from './types.js';
+import type { Channel, Chat, Message, Model, Reply, Result, RunEvent, Tool, ToolMeta } from './types.js';
 import * as constants from './constants.js';
 import { loadMemory } from './memory.js';
 import { truncate, splitToolName, readError } from './helpers/index.js';
@@ -244,7 +244,7 @@ export class Agent {
   }
 
   // exec chat // agent loop
-  async sendChat(chatId: string | undefined, message: string, memorize = true, maxSteps = constants.DEFAULT_MAX_STEPS, runTimeoutMs = 0) : Promise<Result> {
+  async sendChat(chatId: string | undefined, message: string, memorize = true, maxSteps = constants.DEFAULT_MAX_STEPS, runTimeoutMs = 0, onEvent?: (event: RunEvent) => void | Promise<void>) : Promise<Result> {
     try {
       logger.info('[Agent.sendChat]', `chatId=${chatId} agent=${this.id}, message=${message.slice(0, 32)}`);
 
@@ -268,6 +268,16 @@ export class Agent {
       // cooperative run budget: checked before each model call
       const deadline = runTimeoutMs > 0 ? Date.now() + runTimeoutMs : 0;
 
+      // optional progress observer (channels render the plan block from it)
+      const emit = async (event: RunEvent) => {
+        if (!onEvent) return;
+        try {
+          await onEvent(event);
+        } catch (err) {
+          logger.debug('[Agent.sendChat]', `progress observer failed: ${(err as Error).message}`);
+        }
+      };
+
       do {
         if (deadline && Date.now() >= deadline) {
           truncated = true;
@@ -275,6 +285,9 @@ export class Agent {
           break;
         }
         steps++;
+
+        // progress: the step starts before the model call
+        await emit({ step: steps, status: 'in_progress', title: `Step ${steps}`, details: 'thinking…' });
 
         // keep the chat history bounded (system message + last N messages)
         this.packChat(chat);
@@ -291,6 +304,16 @@ export class Agent {
         chat.messages.push({ role: 'assistant', content: reply.message.content?.trim() || '', tools: reply.message.tools });
 
         ended = reply.stop || ended || empty;
+
+        // progress: what this step decided (tools it wants or the final answer)
+        const toolNames = (reply.message.tools || []).map(t => t.name);
+        await emit({
+          step: steps,
+          status: ended ? 'complete' : 'in_progress',
+          title: toolNames.length ? `Step ${steps} · ${toolNames.join(', ')}` : `Step ${steps}`,
+          details: reply.message.content?.trim() ? truncate(reply.message.content.trim(), constants.SLACK_PLAN_DETAILS_MAX_CHARS) : undefined,
+        });
+
         // execute any tool calls (engine tools, mcp __ tools via callTool)
         for (const call of reply.message.tools || []) {
           logger.debug('[Agent.sendChat]', `executing tool: ${call.name}`, JSON.stringify(call.arguments).slice(0, 64));
@@ -308,6 +331,11 @@ export class Agent {
             chat.messages.push({role: 'tool', content: JSON.stringify(result), toolId: call.id});
             // send an update to the channel
           }
+        }
+
+        // progress: tools for this step finished, so this loop step is done
+        if (toolNames.length) {
+          await emit({ step: steps, status: 'complete', title: `Step ${steps} · ${toolNames.join(', ')}`, output: 'done' });
         }
 
         // trim result, this can be really big

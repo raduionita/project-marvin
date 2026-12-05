@@ -2,7 +2,7 @@ import { test, expect } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { Channel, ChannelMeta, Config, Model, Chat, Reply, Message, Tool, ToolMeta } from './types.js';
+import { Channel, ChannelMeta, Config, Model, Chat, Reply, Message, RunEvent, Tool, ToolMeta } from './types.js';
 import { Agent } from './agent.js';
 import EndChatTool from './tools/end_chat.js';
 import RememberTool from './tools/memory_remember.js';
@@ -212,6 +212,48 @@ test('sendChat returns content and step count from model reply', async () => {
   // The mock model returns stop=false, no tools, no end chat.
   // The loop runs DEFAULT_MAX_STEPS (20) times: steps goes 0, 1, ..., 20 -> final steps=20
   expect(result!.steps).toBe(20);
+});
+
+test('sendChat emits one progress event per loop step', async () => {
+  const engine = buildTestEngine();
+  const agent = engine.agents['marvin']!;
+  const replies: Reply[] = [
+    {
+      id: 'r1', stop: false, finish: 'stop', usage: { completion: 1, prompt: 1 },
+      message: { role: 'assistant', content: 'checking', tools: [{ id: 't1', name: 'mock_tool', arguments: {} }] },
+    },
+    {
+      id: 'r2', stop: true, finish: 'stop', usage: { completion: 1, prompt: 1 },
+      message: { role: 'assistant', content: 'the answer' },
+    },
+  ];
+  engine.models['mock.model']!.sendChat = async () => replies.shift()!;
+
+  const events: RunEvent[] = [];
+  const result = await agent.sendChat('chat-1', 'go', false, 5, 0, event => { events.push(event); });
+
+  expect(result.content).toBe('the answer');
+  expect(events.map(event => [event.step, event.status])).toEqual([
+    [1, 'in_progress'],
+    [1, 'in_progress'],
+    [1, 'complete'],
+    [2, 'in_progress'],
+    [2, 'complete'],
+  ]);
+  expect(events[1]!.title).toContain('mock_tool');
+  expect(events[2]!.output).toBe('done');
+  expect(events.at(-1)!.title).toBe('Step 2');
+});
+
+test('sendChat ignores a failing progress observer', async () => {
+  const engine = buildTestEngine({ replyContent: 'still works', replyStop: true });
+
+  const result = await engine.agents['marvin']!.sendChat(
+    'chat-1', 'hi', false, 2, 0,
+    async () => { throw new Error('observer down'); },
+  );
+
+  expect(result.content).toBe('still works');
 });
 
 test('sendChat caches the chat after execution', async () => {

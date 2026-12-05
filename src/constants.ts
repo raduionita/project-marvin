@@ -45,6 +45,15 @@ export const SLACK_MAX_BLOCK_CHARS = 11_000;
 export const SLACK_CARD_MAX_CHARS = 2_500;
 // slack: attempts per chunk on rate limits / transient failures
 export const SLACK_SEND_RETRIES = 3;
+// slack plan block: one task per agent loop step, 50 tasks max, concise text
+export const SLACK_PLAN_MAX_TASKS = 50;
+export const SLACK_PLAN_TITLE_MAX_CHARS = 120;
+export const SLACK_PLAN_DETAILS_MAX_CHARS = 200;
+export const SLACK_PLAN_OUTPUT_MAX_CHARS = 2_000;
+// coalesce plan updates so a fast loop doesn't hit chat.update rate limits
+export const SLACK_PLAN_UPDATE_MIN_MS = 800;
+// file watcher: collapse a burst of marvin.json writes into one reload
+export const WATCH_DEBOUNCE_MS = 250;
 // cached chats idle for longer than this are swept from memory
 export const CHAT_TTL_MS = 60 * 60 * 1000;
 // how often to sweep idle cached chats

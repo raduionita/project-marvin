@@ -1,5 +1,5 @@
 import { mock, test, expect } from 'bun:test';
-import { mkdtempSync, readFileSync, existsSync } from 'fs';
+import { mkdtempSync, readFileSync, existsSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { Config } from '../types.js';
@@ -17,6 +17,7 @@ let taskPromptSnippet = '';
 mock.module('../terminal.js', () => ({ ...promptMocks, editor: async () => taskPromptSnippet }));
 
 import TasksCommand from './tasks.js';
+import { Agent } from '../agent.js';
 
 function mockConfig(agents: Config['agents'], tasks: Config['tasks'] = {}): Config {
   return {
@@ -57,6 +58,33 @@ test('tasks add writes TASK.md and persists config', async () => {
   // config file persisted too
   const cpath = join(engine.work, 'marvin.json');
   expect(existsSync(cpath)).toBe(true);
+});
+
+test('tasks add schedules the task when the engine is running', async () => {
+  const engine = new Engine();
+  engine.state = 'exec';
+  engine.work = mkdtempSync(join(tmpdir(), 'marvin-test-'));
+  engine.config = mockConfig({
+    'my-agent': { enabled: true, model: 'openai/gpt-4o-mini', channels: {} },
+  });
+  engine.agents['my-agent'] = new Agent(engine, {
+    id: 'my-agent',
+    enabled: true,
+    identity: '',
+    channels: {},
+    model: {} as never,
+  });
+
+  const cmd = new TasksCommand(engine, []);
+  answers = ['', 'live-task', '60'];
+  taskPromptSnippet = 'run now';
+  await cmd.execAdd();
+
+  expect(engine.tasks['live-task']).toBeDefined();
+  expect(engine.tasks['live-task']!.timeout).not.toBeNull();
+
+  clearTimeout(engine.tasks['live-task']!.timeout!);
+  rmSync(engine.work, { recursive: true, force: true });
 });
 
 test('tasks add refuses unknown agent', async () => {

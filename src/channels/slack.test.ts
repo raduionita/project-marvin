@@ -563,6 +563,18 @@ function cardStatus(blocks?: any[]): string | undefined {
   return blocks?.[0]?.status;
 }
 
+function planTasks(blocks?: any[]): any[] {
+  return blocks?.[0]?.tasks || [];
+}
+
+function taskOutput(task: any): string | undefined {
+  return task?.output?.elements?.[0]?.elements?.[0]?.text;
+}
+
+function lastPlanOutput(blocks?: any[]): string | undefined {
+  return taskOutput(planTasks(blocks).at(-1));
+}
+
 test('E2E: app_mention → LLM → Slack reply', async () => {
   const { model, channel } = buildEngine({ replies: [reply('Hello there!')] });
   await channel.load();
@@ -581,22 +593,24 @@ test('E2E: app_mention → LLM → Slack reply', async () => {
   expect(acked).toBe(true);
   expect(model.callCount).toBe(1);
 
-  // one progress card is posted, then updated in place (no header/body/footer spam)
+  // one plan message is posted, then updated in place (same ts, no new posts)
   expect(channel.mockWeb.postMessageCalls.length).toBe(1);
   const working = channel.mockWeb.postMessageCalls[0]!;
   expect(working.channel).toBe('C123');
   expect(working.thread_ts).toBe('1700000000.001');
-  expect(working.blocks![0].type).toBe('task_card');
-  expect(typeof working.blocks![0].title).toBe('string');
-  expect(working.blocks![0].title).toBe('marvin is working…');
-  expect(cardStatus(working.blocks)).toBe('in_progress');
+  expect(working.blocks![0].type).toBe('plan');
+  expect(working.blocks![0].block_id).toBe('plan-C123-1700000000.001');
+  expect(working.blocks![0].title).toBe('marvin');
+  expect(planTasks(working.blocks)[0]!.title).toBe('Step 1');
+  expect(planTasks(working.blocks)[0]!.status).toBe('in_progress');
 
-  expect(channel.mockWeb.updateCalls.length).toBe(1);
-  const final = channel.mockWeb.updateCalls[0]!;
-  expect(typeof final.blocks![0].title).toBe('string');
-  expect(cardStatus(final.blocks)).toBe('complete');
-  expect(cardOutput(final.blocks)).toBe('Hello there!');
-  expect(final.blocks![1]!.elements![0]!.text).toContain('*Agent*: `marvin`');
+  expect(channel.mockWeb.updateCalls.length).toBeGreaterThan(0);
+  expect(channel.mockWeb.updateCalls.every(u => u.ts === '1700000000.001')).toBe(true);
+  const final = channel.mockWeb.updateCalls.at(-1)!;
+  const tasks = planTasks(final.blocks);
+  expect(tasks[0]!.status).toBe('complete');
+  expect(tasks.at(-1)!.title).toBe('Answer');
+  expect(lastPlanOutput(final.blocks)).toBe('Hello there!');
 });
 
 test('E2E: app_mention runs tools then posts the final answer', async () => {
@@ -616,9 +630,15 @@ test('E2E: app_mention runs tools then posts the final answer', async () => {
 
   expect(model.callCount).toBe(2);
   expect(channel.mockWeb.postMessageCalls.length).toBe(1);
-  expect(channel.mockWeb.updateCalls.length).toBe(1);
-  expect(cardStatus(channel.mockWeb.updateCalls[0]!.blocks)).toBe('complete');
-  expect(cardOutput(channel.mockWeb.updateCalls[0]!.blocks)).toBe('The date is 1/1/1970');
+  expect(channel.mockWeb.postMessageCalls[0]!.blocks![0].type).toBe('plan');
+  const final = channel.mockWeb.updateCalls.at(-1)!;
+  const tasks = planTasks(final.blocks);
+  // one task per loop step, then the dedicated answer task
+  expect(tasks.filter((task: any) => task.task_id.startsWith('step-')).length).toBe(2);
+  expect(new Set(tasks.map((task: any) => task.task_id)).size).toBe(tasks.length);
+  expect(tasks[0]!.title).toContain('get_date');
+  expect(tasks[0]!.status).toBe('complete');
+  expect(lastPlanOutput(final.blocks)).toBe('The date is 1/1/1970');
 
   // tool result was persisted to the thread's chat history
   const chat = engine.agents['marvin']!.loadChat('slack-C123-1700000000.001');
@@ -643,10 +663,10 @@ test('E2E: message (im) → LLM → Slack DM reply', async () => {
   expect(model.callCount).toBe(1);
   expect(channel.mockWeb.postMessageCalls.length).toBe(1);
   expect(channel.mockWeb.postMessageCalls[0]!.channel).toBe('D123');
-  expect(channel.mockWeb.updateCalls.length).toBe(1);
-  expect(channel.mockWeb.updateCalls[0]!.channel).toBe('D123');
-  expect(cardStatus(channel.mockWeb.updateCalls[0]!.blocks)).toBe('complete');
-  expect(cardOutput(channel.mockWeb.updateCalls[0]!.blocks)).toBe('Direct message reply');
+  expect(channel.mockWeb.postMessageCalls[0]!.blocks![0].type).toBe('plan');
+  const final = channel.mockWeb.updateCalls.at(-1)!;
+  expect(final.channel).toBe('D123');
+  expect(lastPlanOutput(final.blocks)).toBe('Direct message reply');
 });
 
 test('E2E: non-im message events are acknowledged and ignored', async () => {
@@ -789,10 +809,10 @@ test('E2E: LLM failure posts an (AI loop error) reply', async () => {
 
   await channel.mockSok.emit('app_mention', mentionEvent());
 
-  expect(channel.mockWeb.updateCalls.length).toBe(1);
-  const card = channel.mockWeb.updateCalls[0]!.blocks![0] as any;
-  expect(card.status).toBe('error');
-  expect(card.output.elements[0].elements[0].text).toContain('(AI loop error: mock model failure)');
+  expect(channel.mockWeb.updateCalls.length).toBeGreaterThan(0);
+  const task = planTasks(channel.mockWeb.updateCalls.at(-1)!.blocks).at(-1)!;
+  expect(task.status).toBe('error');
+  expect(taskOutput(task)).toContain('mock model failure');
 });
 
 test('E2E: empty AI content posts the (no response) placeholder', async () => {
@@ -805,7 +825,7 @@ test('E2E: empty AI content posts the (no response) placeholder', async () => {
 
   await channel.mockSok.emit('app_mention', mentionEvent());
 
-  expect(cardOutput(channel.mockWeb.updateCalls[0]!.blocks)).toBe('(no response)');
+  expect(lastPlanOutput(channel.mockWeb.updateCalls.at(-1)!.blocks)).toBe('(no response)');
 });
 
 test('E2E: missing agent does not crash and posts a hint', async () => {
@@ -846,13 +866,20 @@ test('E2E: a scheduled task publishes its result through Slack', async () => {
 
   await engine.execTask('digest');
 
-  // channel flow: the result is rendered as one completed task card
-  const card = channel.mockWeb.postMessageCalls[0]!.blocks![0] as any;
-  expect(card.type).toBe('task_card');
-  expect(typeof card.title).toBe('string');
-  expect(card.status).toBe('complete');
-  expect(card.output.elements[0].elements[0].text).toBe('weekly digest');
-  expect(channel.mockWeb.postMessageCalls[0]!.channel).toBe('C123');
+  // channel flow: one plan message, final answer as its last task
+  expect(channel.mockWeb.postMessageCalls.length).toBe(1);
+  const post = channel.mockWeb.postMessageCalls[0]!;
+  expect(post.channel).toBe('C123');
+  const plan = post.blocks![0]!;
+  expect(plan.type).toBe('plan');
+  expect(plan.block_id.startsWith('plan-digest-')).toBe(true);
+  expect(plan.title).toBe('marvin · digest');
+
+  const final = channel.mockWeb.updateCalls.at(-1)!;
+  expect(final.ts).toBe('1700000000.008');
+  const tasks = planTasks(final.blocks);
+  expect(tasks.at(-1)!.title).toBe('Answer');
+  expect(lastPlanOutput(final.blocks)).toBe('weekly digest');
 
   clearTimeout(engine.tasks['digest']!.timeout!);
 });
@@ -867,7 +894,7 @@ test('E2E: LLM output is posted to Slack unchanged', async () => {
 
   await channel.mockSok.emit('app_mention', mentionEvent());
 
-  expect(cardOutput(channel.mockWeb.updateCalls[0]!.blocks)).toBe('The answer is 42');
+  expect(lastPlanOutput(channel.mockWeb.updateCalls.at(-1)!.blocks)).toBe('The answer is 42');
 });
 
 test('E2E: non-JSON LLM output is posted unchanged', async () => {
@@ -880,7 +907,7 @@ test('E2E: non-JSON LLM output is posted unchanged', async () => {
 
   await channel.mockSok.emit('app_mention', mentionEvent());
 
-  expect(cardOutput(channel.mockWeb.updateCalls[0]!.blocks)).toBe('plain text reply');
+  expect(lastPlanOutput(channel.mockWeb.updateCalls.at(-1)!.blocks)).toBe('plain text reply');
 });
 
 // ============================================================================
@@ -918,13 +945,9 @@ test('onMessage falls back to markdown when task cards are rejected', async () =
   const { channel } = buildEngine({ replies: [reply('fallback answer')] });
   await channel.load();
 
-  // first post (progress card) fails, then header + body succeed
+  // the plan post is rejected, then the markdown fallback succeeds
   channel.mockWeb.queuePostMessageResults([
     { ok: false, error: 'unknown_method' } as ChatPostMessageResponse,
-    {
-      ok: true, ts: '1700000000.031', channel: 'C123',
-      message: { text: 'header', ts: '1700000000.031' },
-    } as ChatPostMessageResponse,
     {
       ok: true, ts: '1700000000.032', channel: 'C123',
       message: { text: 'fallback answer', ts: '1700000000.032' },
@@ -934,7 +957,7 @@ test('onMessage falls back to markdown when task cards are rejected', async () =
   await channel.mockSok.emit('app_mention', mentionEvent());
 
   expect(channel.mockWeb.updateCalls.length).toBe(0);
-  expect(channel.mockWeb.postMessageCalls.length).toBe(3);
+  expect(channel.mockWeb.postMessageCalls.length).toBe(2);
   const body = channel.mockWeb.postMessageCalls.at(-1)!;
   expect(body.blocks![1]!.text).toContain('fallback answer');
   expect(body.blocks![1]!.text).toContain('*Agent*: `marvin`');

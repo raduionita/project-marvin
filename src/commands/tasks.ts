@@ -160,6 +160,15 @@ export default class TasksCommand extends Command {
     // persist to marvin.json
     this.engine.saveConfig();
 
+    // a running engine schedules it now; a short-lived CLI process has no
+    // loaded agents, so the marvin.json watcher reloads the daemon and
+    // schedules the task there
+    if (this.engine.state === 'exec') {
+      this.engine.postTask(taskId, taskConfig);
+    } else {
+      logger.info('[TasksCommand.execAdd]', 'the running daemon picks the task up via the marvin.json watcher');
+    }
+
     logger.info(`task "${taskId}" configured for agent "${taskAgent}" (schedule: ${taskSchedule}s ${ppath ? `, prompt saved to ${ppath}` : ''}`);
   }
 }

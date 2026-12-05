@@ -1,6 +1,6 @@
 import { SocketModeClient, LogLevel } from '@slack/socket-mode';
 import { WebClient, ChatUpdateArguments, ChatUpdateResponse, ChatPostMessageArguments, ChatPostMessageResponse, ViewsPublishResponse,ViewsOpenArguments, ViewsOpenResponse, ViewsUpdateArguments, ViewsPublishArguments} from '@slack/web-api';
-import { Channel, Message, ChannelMeta } from '../types.js';
+import { Channel, Message, ChannelMeta, Plan, PlanRef, PlanResult } from '../types.js';
 import { Agent } from '../agent.js';
 import type Engine from '../engine.js';
 import { listCommands, loadCommand } from '../commands/index.js';
@@ -9,6 +9,7 @@ import * as constants from '../constants.js';
 import logger from '../logger.js';
 import { readError } from '../helpers/error.js';
 import { delay } from '../helpers/index.js';
+import { PlanRun } from '../plan.js';
 
 // commands that mutate/restart the daemon itself (or serve it) and are
 // therefore not callable from Slack
@@ -411,6 +412,43 @@ export default class SlackChannel extends Channel {
     return `*Agent*: \`${agentId || '(none)'}\` · *Model*: \`${modelId || '(none)'}\` · *Usage*: \`${usage || '(none)'}\``;
   }
 
+  // one "plan" block: a collection of task cards (no per-task type field)
+  protected static planBlocks(plan: Plan) {
+    return [
+      {
+        type: 'plan',
+        block_id: plan.id,
+        title: plan.title,
+        tasks: plan.tasks.map(task => ({
+          task_id: task.id,
+          title: task.title,
+          status: task.status,
+          ...(task.details ? { details: SlackChannel.richText(task.details) } : {}),
+          ...(task.output ? { output: SlackChannel.richText(task.output) } : {}),
+        })),
+      },
+    ];
+  }
+
+  // post the run's plan message; later steps update it in place
+  async startPlan(plan: Plan, message: Message): Promise<PlanResult> {
+    if (!this.webClient) return { ok: false, error: 'slack not attached' };
+    if (!message.group) return { ok: false, error: 'no channel provided' };
+
+    const res = await this.postCard(message.group, message.thread, SlackChannel.planBlocks(plan), plan.title);
+    if (!res.ok) return { ok: false, error: res.error };
+
+    return { ok: true, ref: { channel: res.channel || message.group, messageId: res.ts } };
+  }
+
+  async updatePlan(ref: PlanRef, plan: Plan): Promise<PlanResult> {
+    if (!this.webClient) return { ok: false, error: 'slack not attached' };
+    if (!ref.channel || !ref.messageId) return { ok: false, error: 'missing plan reference' };
+
+    const ok = await this.updateCard(ref.channel, ref.messageId, SlackChannel.planBlocks(plan), plan.title);
+    return ok ? { ok: true, ref } : { ok: false, error: 'update failed' };
+  }
+
   public async sendMessage(message: Message) : Promise<SlackResponse> {
     try {
       logger.info('[SlackChannel.sendMessage]', `group=${message.group || '(none)'} thread=${message.thread || '(none)'}`);
@@ -537,46 +575,23 @@ export default class SlackChannel extends Channel {
 
       logger.debug('[SlackChannel.onMessage]', `processing agent=${agentId} "${text.slice(0, 64)}"`);
 
-      // one progress card instead of an ack post + body + footer
-      const taskId = `slack-${event.channel}-${thread || Date.now()}`;
-      const working = await this.postCard(event.channel, thread, SlackChannel.cardBlocks({
-        taskId,
-        title: `${agentId} is working…`,
-        status: 'in_progress',
-        details: text.slice(0, 500),
-      }), `${agentId} is working…`);
-
-      if (!working.ok) {
-        logger.warn('[SlackChannel.onMessage]', 'progress card unavailable, using markdown:', working.error);
-        const header = constants.ACK_MESSAGES[Math.floor(Math.random() * constants.ACK_MESSAGES.length)] || `${agentId} is thinking...`;
-        const head = await this.sendMessage({ role: 'assistant', content: header, group: event.channel, thread});
-        if (!head.ok) logger.warn('[SlackChannel.onMessage]', 'failed to post header:', head.error, head.message);
-      }
+      // one plan message for the run; each loop step appends/updates a task
+      const plan = new PlanRun(`plan-${event.channel}-${thread || Date.now()}`, agentId, [
+        { channel: this, group: event.channel, thread },
+      ]);
 
       // ! process through Marvin's AI loop (executes model calls + tool execution)
-      const result = await agent.sendChat(chatId, text);
+      const result = await agent.sendChat(chatId, text, true, constants.DEFAULT_MAX_STEPS, 0, event => plan.handle(event));
       if (result.error) {
         logger.error('[SlackChannel.onMessage]', `AI loop failed for agent ${agentId}:`, result.error);
-        result.content = `(AI loop error: ${result.error})`;
       }
 
+      const content = result.error ? `(AI loop error: ${result.error})` : (result.content || '(no response)');
+      const planned = await plan.finish(result.error ? undefined : content, result.error);
+      if (planned) return;
+
+      // plan unavailable (rejected or no steps): concise markdown fallback
       const footer = SlackChannel.cardFooter(agentId, modelId, result.usage);
-      const content = result.content || '(no response)';
-
-      if (working.ok) {
-        const updated = await this.updateCard(event.channel, working.ts, SlackChannel.cardBlocks({
-          taskId,
-          title: result.error ? `${agentId} could not finish` : `${agentId} finished`,
-          status: result.error ? 'error' : 'complete',
-          output: content.length <= constants.SLACK_CARD_MAX_CHARS ? content : undefined,
-          footer,
-        }), result.error ? `${agentId} could not finish` : `${agentId} finished`);
-
-        // long answers (or a rejected update) use the chunked markdown path
-        if (updated && content.length <= constants.SLACK_CARD_MAX_CHARS) return;
-      }
-
-      // ! reply to user // send the result to the user
       const body = await this.sendMessage({ role: 'assistant', content: `${content}\n\n---\n${footer}`, group: event.channel, thread});
       if (!body.ok) {
         logger.warn('[SlackChannel.onMessage]', 'failed to post respose:', body.error, body.message);

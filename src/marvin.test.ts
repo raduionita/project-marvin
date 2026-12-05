@@ -223,11 +223,12 @@ test('full flow: slack research request replies in the thread', async () => {
   // web_search really executed (the real tool against the fake browser page)
   expect(browser.pagesOpened).toBe(1);
 
-  // the final Slack reply updates the single progress card in the thread
-  const posted = channel.mockWeb.updateCalls[0]!;
-  const card = posted.blocks![0] as any;
-  expect(card.output.elements[0].elements[0].text).toBe('Here is the history of coffee...');
-  expect(card.status).toBe('complete');
+  // the final Slack reply updates the single plan in the thread
+  const posted = channel.mockWeb.updateCalls.at(-1)!;
+  const tasks = (posted.blocks![0] as any).tasks;
+  expect(tasks.at(-1).title).toBe('Answer');
+  expect(tasks.at(-1).output.elements[0].elements[0].text).toBe('Here is the history of coffee...');
+  expect(tasks[0].status).toBe('complete');
   expect(posted.channel).toBe('C123');
 });
 

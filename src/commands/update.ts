@@ -385,7 +385,7 @@ export default class UpdateCommand extends Command {
     const state = readUpdateState(this.engine.work);
     if (state.notified === release.version) return;
 
-    const sent = await this.engine.notify(`Marvin v${release.version} is available (current ${readVersion(this.engine.root)}, ${note}).`);
+    const sent = await this.engine.sendNotification(`Marvin v${release.version} is available (current ${readVersion(this.engine.root)}, ${note}).`);
     if (sent) {
       writeUpdateState(this.engine.work, { ...state, notified: release.version, checked: Date.now() });
     }
@@ -413,7 +413,7 @@ export default class UpdateCommand extends Command {
 
       const state = readUpdateState(this.engine.work);
       writeUpdateState(this.engine.work, { ...state, notified: release.version, checked: Date.now() });
-      await this.engine.notify(`Marvin v${release.version} is installing and will restart shortly.`);
+      await this.engine.sendNotification(`Marvin v${release.version} is installing and will restart shortly.`);
       logger.info('[UpdateCommand.execAutoCheck]', `update to ${release.tag} started`);
     } catch (err) {
       releaseUpdateLock(this.engine.work);

@@ -1,7 +1,6 @@
 import { FSWatcher, watch } from 'node:fs';
 import { System } from '../types.js';
 import { join } from 'node:path';
-import ServeCommand from '../commands/serve.js';
 import logger from '../logger.js';
 
 export default class WatchSystem extends System {
@@ -10,27 +9,24 @@ export default class WatchSystem extends System {
   async load(): Promise<void> {
     logger.debug('[WatchSystem.load]');
 
-    const files = [
-      join(this.engine.work, 'marvin.json'),
-    ]
-    for (const file of files) {
-      try {
-        const watcher = watch(file, (eventType, filename) => {
-          switch (eventType) {
-            case 'change':
-              this.handleChange(filename!);
-              break;
-            default:
-              logger.debug(`[WatchSystem.load]`, `eventType=${eventType} filename=${filename}`);
-              break;
-          }
-        });
-        watcher.on('error', this.handleError.bind(this));
-        logger.debug(`[WatchSystem.load]`, `watching ${file}`);
-        this.watchers.push(watcher);
-      } catch (err) {
-        logger.error('[WatchSystem.load]', 'error:', err);
-      } 
+    // watch the workspace directory, not the file: an atomic editor save
+    // replaces the inode, which silently orphans a watcher bound to the file
+    const dir = this.engine.work;
+    const file = join(dir, 'marvin.json');
+    try {
+      const watcher = watch(dir, (eventType, filename) => {
+        if (filename && filename !== 'marvin.json') return;
+        if (eventType === 'change' || eventType === 'rename') {
+          this.handleChange(filename || 'marvin.json');
+        } else {
+          logger.debug('[WatchSystem.load]', `eventType=${eventType} filename=${filename}`);
+        }
+      });
+      watcher.on('error', this.handleError.bind(this));
+      logger.debug('[WatchSystem.load]', `watching ${file}`);
+      this.watchers.push(watcher);
+    } catch (err) {
+      logger.error('[WatchSystem.load]', 'error:', err);
     }
   }
 
@@ -42,9 +38,11 @@ export default class WatchSystem extends System {
     this.watchers = [];
   }
 
-  handleChange(filename: string) {
-    logger.debug(`[WatchSystem.handleChange]`, filename);
-    this.engine.execReload();
+  // debounce + serialization live in the engine, so every writer
+  // (tasks add, manual edits, atomic saves) shares one reload path
+  handleChange(filename?: string) {
+    logger.debug('[WatchSystem.handleChange]', `changed: ${filename}`);
+    this.engine.requestReload();
   }
 
   handleError(err: Error) {

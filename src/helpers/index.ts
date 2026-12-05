@@ -3,10 +3,46 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from 'path';
 import { readdirSync } from 'fs';
 import TurndownService from 'turndown';
 import { INSTALL_DIR, MODEL_BASE_URLS } from '../constants.js';
+import { formatTimestamp } from '../logger.js';
 import type { Message, Provider } from '../types.js';
 
 export * from './error.js';
 export * from './json.js';
+
+const ONLINE_NOTICE_MAX_AGENTS = 4;
+
+// startup notification shown on every channel
+export function formatNotification(
+  version: string,
+  agentIds: string[],
+  tasks: { total: number; enabled: number },
+  now: Date = new Date(),
+): string {
+  const ids = [...agentIds].sort();
+  const visible = ids.slice(0, ONLINE_NOTICE_MAX_AGENTS);
+  const hidden = ids.length - visible.length;
+  const agentLabel = ids.length === 1 ? 'Agent' : 'Agents';
+  const agentLine = ids.length === 0
+    ? '- No agents loaded'
+    : `- ${agentLabel}: **${ids.length}** (${visible.join(', ')}${hidden > 0 ? `, +${hidden} more` : ''})`;
+
+  let taskLine: string;
+  if (tasks.total === 0) {
+    taskLine = '- No tasks configured';
+  } else if (tasks.enabled === tasks.total) {
+    taskLine = `- Tasks: **${tasks.enabled} enabled**`;
+  } else {
+    taskLine = `- Tasks: **${tasks.enabled} enabled** of ${tasks.total} total`;
+  }
+
+  return [
+    `**Marvin v${version} is online**`,
+    '',
+    agentLine,
+    taskLine,
+    `- Started: ${formatTimestamp(now).replace('T', ' ')} UTC`,
+  ].join('\n');
+}
 
 export function delay(ms: number) {
   return new Promise(resolve => setTimeout(resolve, ms));
