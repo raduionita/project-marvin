@@ -119,8 +119,6 @@ export class Mcp {
   // verify the connection is still alive (the server may have died or the
   // session may have expired). never throws: callers reload on false.
   async ping(): Promise<boolean> {
-    logger.debug(`[Mcp.ping]`, this.id);
-
     if (!this.isLoaded || !this.client) {
       logger.warn(`[Mcp.ping]`, this.id, 'not connected');
       return false;

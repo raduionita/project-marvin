@@ -92,11 +92,26 @@ export default class HttpSystem extends System {
     });
   }
 
+  // health probe for the engine monitor: the API is up while it is listening
+  public ping(): boolean {
+    return this.server?.listening === true;
+  }
+
   private async listen() {
     logger.debug('[HttpSystem.listen]', `binding API server on ${this.host}:${this.port}`);
 
     return new Promise<void>((resolve) => {
-      this.server!.listen(this.port, this.host, () => {
+      const server = this.server!;
+      // a bind error (port in use) must settle the promise: the monitor then
+      // sees an offline system and rebuilds it instead of the load hanging
+      const onError = () => {
+        logger.warn('[HttpSystem.listen]', `cannot bind ${this.host}:${this.port}, API server is offline`);
+        resolve();
+      };
+
+      server.once('error', onError);
+      server.listen(this.port, this.host, () => {
+        server.off('error', onError);
         logger.debug('[HttpSystem.listen]', `API server listening on ${this.host}:${this.port}`);
         resolve();
       });

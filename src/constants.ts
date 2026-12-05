@@ -50,6 +50,8 @@ export const SLACK_PLAN_MAX_TASKS = 50;
 export const SLACK_PLAN_TITLE_MAX_CHARS = 120;
 export const SLACK_PLAN_DETAILS_MAX_CHARS = 200;
 export const SLACK_PLAN_OUTPUT_MAX_CHARS = 2_000;
+// one-line progress title (assistant message, first line) per agent loop step
+export const RUN_TITLE_MAX_CHARS = 64;
 // coalesce plan updates so a fast loop doesn't hit chat.update rate limits
 export const SLACK_PLAN_UPDATE_MIN_MS = 800;
 // file watcher: collapse a burst of marvin.json writes into one reload
@@ -76,9 +78,12 @@ export const TASK_RUN_TIMEOUT_MAX_MS = 60 * 60 * 1000;
 export const TASK_RUN_TIMEOUT_MS = 30 * 60 * 1000;
 export const TASK_MIN_CONTENT_MIN = 0;
 export const TASK_MIN_CONTENT_MAX = 100_000;
-// daemon log file: rotate once marvin.log grows past this size, keep N archives
-export const LOG_MAX_BYTES = 5 * 1024 * 1024;
-export const LOG_MAX_FILES = 7;
+// daemon log: systemd appends stdout/stderr to marvin.log; each sweep copies
+// it to a timestamped archive and rewrites it with only the most recent lines
+export const LOG_ARCHIVE_MAX_FILES = 7;
+export const LOG_ARCHIVE_KEEP_LINES = 50;
+// only the tail is read into memory when archiving a large log
+export const LOG_ARCHIVE_TAIL_BYTES = 64 * 1024;
 export const MONITOR_TASK_MS = 60 * 60 * 1000;
 
 // browser system: upper bound for launching the system Chromium
@@ -128,7 +133,6 @@ export const DEFAULT_CONFIG = {
     apiToken: 'changeme',
     memory: true,
     exitOnError: true,
-    logFile: true,
     // check GitHub hourly and install newer releases
     autoUpdate: true,
   },

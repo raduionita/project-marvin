@@ -287,7 +287,7 @@ export class Agent {
         steps++;
 
         // progress: the step starts before the model call
-        await emit({ step: steps, status: 'in_progress', title: `Step ${steps}`, details: 'thinking…' });
+        await emit({ step: steps, status: 'in_progress', title: 'Thinking…', details: `Step ${steps}` });
 
         // keep the chat history bounded (system message + last N messages)
         this.packChat(chat);
@@ -305,13 +305,26 @@ export class Agent {
 
         ended = reply.stop || ended || empty;
 
-        // progress: what this step decided (tools it wants or the final answer)
+        // progress: a short title says what this step decided (the assistant
+        // message, first line only), the details carry the full text + tools
         const toolNames = (reply.message.tools || []).map(t => t.name);
+        const content = reply.message.content?.trim() || '';
+        const line = content.split('\n').find(part => part.trim())?.trim() || '';
+        const title = line
+          ? truncate(line, constants.RUN_TITLE_MAX_CHARS)
+          : toolNames.length
+            ? truncate(`Using ${toolNames.join(', ')}`, constants.RUN_TITLE_MAX_CHARS)
+            : `Step ${steps}`;
+        const details = [
+          content ? truncate(content, constants.SLACK_PLAN_DETAILS_MAX_CHARS) : '',
+          toolNames.length ? `tools: ${toolNames.join(', ')}` : '',
+        ].filter(Boolean).join('\n');
+
         await emit({
           step: steps,
           status: ended ? 'complete' : 'in_progress',
-          title: toolNames.length ? `Step ${steps} · ${toolNames.join(', ')}` : `Step ${steps}`,
-          details: reply.message.content?.trim() ? truncate(reply.message.content.trim(), constants.SLACK_PLAN_DETAILS_MAX_CHARS) : undefined,
+          title,
+          details: details || undefined,
         });
 
         // execute any tool calls (engine tools, mcp __ tools via callTool)
@@ -335,7 +348,7 @@ export class Agent {
 
         // progress: tools for this step finished, so this loop step is done
         if (toolNames.length) {
-          await emit({ step: steps, status: 'complete', title: `Step ${steps} · ${toolNames.join(', ')}`, output: 'done' });
+          await emit({ step: steps, status: 'complete', title, details: details || undefined, output: 'done' });
         }
 
         // trim result, this can be really big

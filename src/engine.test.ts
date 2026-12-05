@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import Engine from './engine.js';
@@ -10,6 +10,8 @@ import { Chat, Config, Message, Plan, PlanRef, RunEvent, Task, Tool, ToolMeta } 
 import { Agent } from './agent.js';
 import * as constants from './constants.js';
 import BrowserSystem from './systems/browser.js';
+import HttpSystem from './systems/http.js';
+import WatchSystem from './systems/watch.js';
 import OpenaiModel from './models/openai.js';
 import RememberTool from './tools/memory_remember.js';
 
@@ -432,6 +434,45 @@ test('execTask reuses a stable chat id only for continuous tasks', async () => {
   rmSync(engine.work, { recursive: true, force: true });
 });
 
+test('execSweep archives the daemon log and keeps only its last lines', async () => {
+  const engine = buildEngine();
+  engine.state = 'exec';
+  engine.agents['marvin'] = new Agent(engine, {
+    id: 'marvin',
+    enabled: true,
+    identity: '',
+    channels: {},
+    model: {} as never,
+  });
+  engine.tasks['sweep'] = {
+    id: 'sweep',
+    enabled: true,
+    type: 'sweep',
+    agent: engine.agents['marvin'],
+    schedule: 1000,
+    maxSteps: 0,
+    timeout: null,
+  } as Task;
+
+  const logs = join(engine.work, 'logs');
+  mkdirSync(logs, { recursive: true });
+  const lines = Array.from({ length: 80 }, (_, i) => `line ${i + 1}`);
+  writeFileSync(join(logs, 'marvin.log'), lines.join('\n') + '\n');
+
+  await engine.execSweep('sweep');
+
+  const archives = readdirSync(logs).filter(name => name !== 'marvin.log');
+  expect(archives.length).toBe(1);
+  expect(readFileSync(join(logs, archives[0]!), 'utf8')).toBe(lines.join('\n') + '\n');
+
+  const live = readFileSync(join(logs, 'marvin.log'), 'utf8').trimEnd().split('\n');
+  expect(live.length).toBe(constants.LOG_ARCHIVE_KEEP_LINES);
+  expect(live.at(-1)).toBe('line 80');
+
+  clearTimeout(engine.tasks['sweep']!.timeout!);
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
 test('execSweep keeps enabled continuous task chats and removes the rest', async () => {
   const engine = buildEngine();
   engine.state = 'exec';
@@ -587,6 +628,173 @@ test('execMonitor does not reload a browser that never loaded', async () => {
   const task = engine.tasks['monitor']!;
   expect(task.timeout).not.toBeNull();
   clearTimeout(task.timeout!);
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+// http/watch stubs: `ping` decides the health check, `drop` avoids sockets/fds
+class DeadHttp extends HttpSystem {
+  public dropped = false;
+
+  public override ping(): boolean {
+    return false;
+  }
+
+  public override async drop(): Promise<void> {
+    this.dropped = true;
+  }
+}
+
+class AliveHttp extends HttpSystem {
+  public override ping(): boolean {
+    return true;
+  }
+}
+
+class DeadWatch extends WatchSystem {
+  public dropped = false;
+
+  public override ping(): boolean {
+    return false;
+  }
+
+  public override async drop(): Promise<void> {
+    this.dropped = true;
+  }
+}
+
+class AliveWatch extends WatchSystem {
+  public override ping(): boolean {
+    return true;
+  }
+}
+
+test('execMonitor drops and reloads an http system that stopped listening', async () => {
+  const engine = buildEngine();
+  engine.state = 'exec';
+  engine.tasks['monitor'] = {
+    id: 'monitor',
+    enabled: true,
+    type: 'monitor',
+    schedule: 60 * 60 * 1000,
+    timeout: null,
+  };
+
+  const http = new DeadHttp(engine);
+  engine.systems['http'] = http;
+
+  const reloaded: string[] = [];
+  engine.loadSystems = async () => { reloaded.push('systems'); };
+
+  await engine.execMonitor('monitor');
+
+  expect(http.dropped).toBe(true);
+  expect(engine.systems['http']).toBeUndefined();
+  expect(reloaded).toEqual(['systems']);
+
+  clearTimeout(engine.tasks['monitor']!.timeout!);
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('execMonitor leaves a healthy http system loaded', async () => {
+  const engine = buildEngine();
+  engine.state = 'exec';
+  engine.tasks['monitor'] = {
+    id: 'monitor',
+    enabled: true,
+    type: 'monitor',
+    schedule: 60 * 60 * 1000,
+    timeout: null,
+  };
+
+  const http = new AliveHttp(engine);
+  engine.systems['http'] = http;
+
+  const reloaded: string[] = [];
+  engine.loadSystems = async () => { reloaded.push('systems'); };
+
+  await engine.execMonitor('monitor');
+
+  expect(engine.systems['http']).toBe(http);
+  expect(reloaded).toEqual([]);
+
+  clearTimeout(engine.tasks['monitor']!.timeout!);
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('execMonitor drops and reloads a watch system with no watchers', async () => {
+  const engine = buildEngine();
+  engine.state = 'exec';
+  engine.tasks['monitor'] = {
+    id: 'monitor',
+    enabled: true,
+    type: 'monitor',
+    schedule: 60 * 60 * 1000,
+    timeout: null,
+  };
+
+  const watcher = new DeadWatch(engine);
+  engine.systems['watch'] = watcher;
+
+  const reloaded: string[] = [];
+  engine.loadSystems = async () => { reloaded.push('systems'); };
+
+  await engine.execMonitor('monitor');
+
+  expect(watcher.dropped).toBe(true);
+  expect(engine.systems['watch']).toBeUndefined();
+  expect(reloaded).toEqual(['systems']);
+
+  clearTimeout(engine.tasks['monitor']!.timeout!);
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('execMonitor leaves a healthy watch system loaded', async () => {
+  const engine = buildEngine();
+  engine.state = 'exec';
+  engine.tasks['monitor'] = {
+    id: 'monitor',
+    enabled: true,
+    type: 'monitor',
+    schedule: 60 * 60 * 1000,
+    timeout: null,
+  };
+
+  const watcher = new AliveWatch(engine);
+  engine.systems['watch'] = watcher;
+
+  const reloaded: string[] = [];
+  engine.loadSystems = async () => { reloaded.push('systems'); };
+
+  await engine.execMonitor('monitor');
+
+  expect(engine.systems['watch']).toBe(watcher);
+  expect(reloaded).toEqual([]);
+
+  clearTimeout(engine.tasks['monitor']!.timeout!);
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('execMonitor ignores http and watch systems that never loaded', async () => {
+  const engine = buildEngine();
+  engine.state = 'exec';
+  engine.tasks['monitor'] = {
+    id: 'monitor',
+    enabled: true,
+    type: 'monitor',
+    schedule: 60 * 60 * 1000,
+    timeout: null,
+  };
+
+  const reloaded: string[] = [];
+  engine.loadSystems = async () => { reloaded.push('systems'); };
+
+  await engine.execMonitor('monitor');
+
+  expect(engine.systems['http']).toBeUndefined();
+  expect(engine.systems['watch']).toBeUndefined();
+  expect(reloaded).toEqual([]);
+
+  clearTimeout(engine.tasks['monitor']!.timeout!);
   rmSync(engine.work, { recursive: true, force: true });
 });
 

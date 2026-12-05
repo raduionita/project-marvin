@@ -19,9 +19,6 @@ export interface Config {
     // exit the process on uncaught exceptions / unhandled rejections so the
     // service manager can restart it (default true)
     exitOnError?: boolean;
-    // write daemon logs to ~/.marvin/logs/marvin.log with rotation (default
-    // true); false keeps console/journal output only
-    logFile?: boolean;
     // check GitHub hourly and self-update (default true; disabled in tests)
     autoUpdate?: boolean;
   };

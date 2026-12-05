@@ -1,5 +1,5 @@
-import { appendFileSync, existsSync, mkdirSync, renameSync, rmSync, statSync } from 'fs';
-import { dirname } from 'path';
+import { copyFileSync, existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs';
+import { basename, dirname, extname, join } from 'path';
 
 import { LogLevel } from './types.js';
 import * as constants from './constants.js';
@@ -102,72 +102,62 @@ export const consoleOutput: LogOutput = (level, args) => {
 
 let defaultOutput: LogOutput = consoleOutput;
 
-// wrap the current default sink, keeping its output and adding `extra` (used
-// by `marvin serve` to tee console output into the rotating log file).
-// returns a no-arg `restore` thunk like setDefaultOutput.
-export function addDefaultOutput(extra: LogOutput): () => void {
-  const prev = defaultOutput;
-  defaultOutput = (level, args) => {
-    prev(level, args);
-    extra(level, args);
-  };
-  return () => { defaultOutput = prev; };
+// `2026.12.05.09.41.07` - sortable, filesystem-safe archive stamp
+function archiveStamp(date: Date): string {
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return [
+    date.getFullYear(),
+    pad(date.getMonth() + 1),
+    pad(date.getDate()),
+    pad(date.getHours()),
+    pad(date.getMinutes()),
+    pad(date.getSeconds()),
+  ].join('.');
 }
 
-// one plain line per emitted log entry: `[timestamp] message` (no colors, no
-// ANSI codes, so the file stays greppable)
-function formatFileLine(args: unknown[]): string {
-  const text = args.map((arg) => {
-    if (typeof arg === 'string') return arg;
-    try {
-      return JSON.stringify(arg);
-    } catch {
-      return String(arg);
-    }
-  }).join(' ');
+// keep only the newest LOG_ARCHIVE_MAX_FILES archives, drop the rest
+function pruneArchives(dir: string, base: string, ext: string): void {
+  const live = `${base}${ext}`;
+  const archives = readdirSync(dir)
+    // `marvin.log` also matches the prefix/suffix; it is the live file
+    .filter((name) => name !== live && name.startsWith(`${base}.`) && name.endsWith(ext))
+    .sort()
+    .reverse();
 
-  return `[${formatTimestamp()}] ${text}`;
-}
-
-// rotate marvin.log -> .1, shifting older archives up to `maxFiles`
-function rotateLog(path: string, maxFiles: number): void {
-  rmSync(`${path}.${maxFiles}`, { force: true });
-
-  for (let i = maxFiles - 1; i >= 1; i--) {
-    const from = `${path}.${i}`;
-    if (existsSync(from)) renameSync(from, `${path}.${i + 1}`);
+  for (const name of archives.slice(constants.LOG_ARCHIVE_MAX_FILES)) {
+    rmSync(join(dir, name), { force: true });
   }
-
-  renameSync(path, `${path}.1`);
 }
 
-export type FileSinkOptions = {
-  path: string;
-  // rotate once the file passes this size (default 5MB)
-  maxBytes?: number;
-  // number of archives to keep (default 7)
-  maxFiles?: number;
-};
-
-// append-only file sink with size-based rotation. errors are swallowed: a full
-// or read-only disk must never take the daemon down.
-export function createFileSink(options: FileSinkOptions): LogOutput {
-  const maxBytes = options.maxBytes ?? constants.LOG_MAX_BYTES;
-  const maxFiles = Math.max(1, options.maxFiles ?? constants.LOG_MAX_FILES);
-
+// The supervisor (systemd `StandardOutput=append:`) owns marvin.log. Archiving
+// copies the live file to `marvin.YYYY.MM.DD.HH.mm.ss.log` and rewrites the
+// live file with just its last lines: never a rename, because the open fd must
+// keep pointing at the same inode. Errors are swallowed so a full or read-only
+// disk can never take the daemon down. Returns the archive path, if any.
+export function archiveLogFile(path: string, now: Date = new Date()): string | undefined {
   try {
-    mkdirSync(dirname(options.path), { recursive: true });
-  } catch { }
+    if (!existsSync(path)) return undefined;
+    if (statSync(path).size === 0) return undefined;
 
-  return (level, args) => {
-    try {
-      appendFileSync(options.path, formatFileLine(args) + '\n');
+    // read only the tail, so a huge log never lands in memory
+    const raw = readFileSync(path);
+    const tail = raw.subarray(Math.max(0, raw.length - constants.LOG_ARCHIVE_TAIL_BYTES)).toString('utf8');
+    const lines = tail.split('\n').filter((line) => line.length > 0);
+    const kept = lines.slice(-constants.LOG_ARCHIVE_KEEP_LINES).join('\n');
 
-      if (statSync(options.path).size > maxBytes) {
-        rotateLog(options.path, maxFiles);
-      }
-    } catch { }
-  };
+    const dir = dirname(path);
+    const ext = extname(path);
+    const base = basename(path, ext);
+    const archive = join(dir, `${base}.${archiveStamp(now)}${ext}`);
+
+    copyFileSync(path, archive);
+    writeFileSync(path, kept ? `${kept}\n` : '');
+
+    pruneArchives(dir, base, ext);
+    return archive;
+  } catch {
+    return undefined;
+  }
 }
 
 // swap the default sink for every Logger (existing and future instances),

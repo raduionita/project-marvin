@@ -273,3 +273,40 @@ test('http pause rejects requests without a token', async () => {
     expect(engine.paused).toBe(false);
   });
 });
+
+test('http load settles when the port is already taken', async () => {
+  const engine = buildEngine();
+  const port = await freePort();
+  engine.config.settings.port = port;
+
+  // occupy the port so the system cannot bind
+  const blocker = createServer();
+  await new Promise<void>((resolve) => blocker.listen(port, '127.0.0.1', resolve));
+
+  const system = new HttpSystem(engine);
+  try {
+    // a hanging bind would leave this promise pending forever
+    await system.load();
+    expect(system.ping()).toBe(false);
+    await system.drop();
+  } finally {
+    await new Promise<void>((resolve) => blocker.close(() => resolve()));
+    rmSync(engine.work, { recursive: true, force: true });
+  }
+});
+
+test('http ping reports the listening server', async () => {
+  const engine = buildEngine();
+  engine.config.settings.port = await freePort();
+
+  const system = new HttpSystem(engine);
+  await system.load();
+  try {
+    expect(system.ping()).toBe(true);
+  } finally {
+    await system.drop();
+    rmSync(engine.work, { recursive: true, force: true });
+  }
+
+  expect(system.ping()).toBe(false);
+});

@@ -89,11 +89,11 @@ export default class EnableCommand extends InstallCommand {
       } else if (state === 'active') {
         logger.info('marvin service is:', state);
       } else {
-        logger.error('[EnableCommand.waitForActive]', 'marvin service is stuck in state:', state, 'run "journalctl --user -u marvin -e" for details');
+        logger.error('[EnableCommand.waitForActive]', 'marvin service is stuck in state:', state, 'run "marvin logs" for details');
       }
       return;
     }
 
-    logger.error('[EnableCommand.waitForActive]', 'marvin service still "activating" after', timeout, 'ms,', 'run "journalctl --user -u marvin -e" for details');
+    logger.error('[EnableCommand.waitForActive]', 'marvin service still "activating" after', timeout, 'ms,', 'run "marvin logs" for details');
   }
 }

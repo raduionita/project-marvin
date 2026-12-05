@@ -1,7 +1,7 @@
 import { join } from "path";
 import { existsSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "fs";
 
-import logger from './logger.js';
+import logger, { archiveLogFile } from './logger.js';
 import { listSystems, loadSystem } from "./systems";
 import { Command, Config, Channel, Tool, Model, System, Task, Message, Skill, ToolMeta } from "./types";
 import { Agent } from './agent.js';
@@ -12,6 +12,8 @@ import { Mcp, McpTool, makeMcpToolName } from "./mcp";
 import { listSkills, loadSkill } from "./skills/index.js";
 import { listModels } from "./models/index.js";
 import type BrowserSystem from "./systems/browser.js";
+import type HttpSystem from "./systems/http.js";
+import type WatchSystem from "./systems/watch.js";
 import { readVersion, formatNotification, mergeConfig, tryJsonParse } from './helpers/index.js';
 import { execCommand } from './commands/index.js';
 import { PlanRun, PlanTarget } from './plan.js';
@@ -967,93 +969,144 @@ export default class Engine {
 
     // a failing ping/reload must never kill the monitor chain
     try {
-      await this.monitorPass();
+      // log agents and their tasks
+      logger.info('[Engine.execMonitor]', `agents:`);
+      for (const [agentId, agent] of Object.entries(this.agents)) {
+        logger.info('[Engine.execMonitor]', `  ${agentId}:`);
+        logger.info('[Engine.execMonitor]', `  - model: ${agent.model.model}`);
+        logger.info('[Engine.execMonitor]', `  - channels: ${Object.keys(agent.channels)}`);
+        logger.info('[Engine.execMonitor]', `  - tools: ${[...new Set(Object.values(agent.tools).map(t => t.meta.group))].join(',')}`);
+      }
+
+      logger.info('[Engine.execMonitor]', `tasks:`);
+      for (const [taskId, task] of Object.entries(this.tasks)) {
+        logger.info('[Engine.execMonitor]', `  ${taskId}`);
+        logger.info('[Engine.execMonitor]', `  - agent: ${task.agent?.id}`);
+        logger.info('[Engine.execMonitor]', `  - input: ${task.input?.slice(0, 32)}`);
+        logger.info('[Engine.execMonitor]', `  - schedule: ${task.schedule}ms`);
+      }
+
+      // check mcp servers: ping each connection, reload the ones that fail
+      logger.info('[Engine.execMonitor]', `mcps:`);
+      for (const [mcpId, config] of Object.entries(this.config.mcps || {})) {
+        if (!config.enabled) continue;
+
+        const mcp = this.mcps[mcpId];
+        const alive = mcp ? await mcp.ping() : false;
+
+        logger.info('[Engine.execMonitor]', `  ${mcpId}:`);
+        logger.info('[Engine.execMonitor]', `  - tools: ${mcp ? Object.keys(mcp.tools).length : 0}`);
+        logger.info('[Engine.execMonitor]', `  - status: ${alive ? 'online' : 'offline'}`);
+
+        if (alive) continue;
+
+        // drop the dead connection (expired session, dead process) and
+        // reconnect only this mcp
+        logger.warn('[Engine.execMonitor]', `mcp "${mcpId}" is offline, reloading`);
+        try {
+          if (mcp) await this.dropMcp(mcpId);
+        } catch (err) {
+          logger.warn('[Engine.execMonitor]', `mcp "${mcpId}" drop failed:`, err);
+        }
+        try {
+          await this.loadMcp(mcpId, config);
+        } catch (err) {
+          logger.error('[Engine.execMonitor]', `mcp "${mcpId}" reload failed:`, err);
+        }
+      }
+
+      // check browser system: a crashed chromium process leaves a stale
+      // cdp connection, so ping it and rebuild the whole system when dead
+      const browser = this.systems['browser'] as BrowserSystem | undefined;
+      if (browser) {
+        let alive = false;
+        try {
+          alive = await browser.ping();
+        } catch (err) {
+          logger.warn('[Engine.execMonitor]', 'browser ping failed:', err);
+        }
+
+        logger.info('[Engine.execMonitor]', `browser:`);
+        logger.info('[Engine.execMonitor]', `  - mode: ${browser.browserMode}`);
+        logger.info('[Engine.execMonitor]', `  - status: ${alive ? 'online' : 'offline'}`);
+
+        if (!alive && browser.browserMode !== 'none') {
+          logger.warn('[Engine.execMonitor]', 'browser is offline, reloading');
+
+          try {
+            await browser.drop();
+          } catch (err) {
+            logger.warn('[Engine.execMonitor]', 'browser drop failed:', err);
+          }
+
+          delete this.systems['browser'];
+          try {
+            await this.loadSystems();
+          } catch (err) {
+            logger.error('[Engine.execMonitor]', 'browser reload failed:', err);
+          }
+        }
+      }
+
+      // check api system: a bind error or a socket failure leaves the server
+      // closed, so rebuild the whole system when it is no longer listening
+      const http = this.systems['http'] as HttpSystem | undefined;
+      if (http) {
+        const alive = http.ping();
+
+        logger.info('[Engine.execMonitor]', `http:`);
+        logger.info('[Engine.execMonitor]', `  - address: ${this.config.settings.host}:${this.config.settings.port}`);
+        logger.info('[Engine.execMonitor]', `  - status: ${alive ? 'online' : 'offline'}`);
+
+        if (!alive) {
+          logger.warn('[Engine.execMonitor]', 'http API is offline, reloading');
+
+          try {
+            await http.drop();
+          } catch (err) {
+            logger.warn('[Engine.execMonitor]', 'http drop failed:', err);
+          }
+
+          delete this.systems['http'];
+          try {
+            await this.loadSystems();
+          } catch (err) {
+            logger.error('[Engine.execMonitor]', 'http reload failed:', err);
+          }
+        }
+      }
+
+      // check watch system: without a live watcher config changes are never
+      // picked up, so rebuild it the same way
+      const watcher = this.systems['watch'] as WatchSystem | undefined;
+      if (watcher) {
+        const alive = watcher.ping();
+
+        logger.info('[Engine.execMonitor]', `watch:`);
+        logger.info('[Engine.execMonitor]', `  - files: ${watcher.watchers.length}`);
+        logger.info('[Engine.execMonitor]', `  - status: ${alive ? 'online' : 'offline'}`);
+
+        if (!alive) {
+          logger.warn('[Engine.execMonitor]', 'watch system is offline, reloading');
+
+          try {
+            await watcher.drop();
+          } catch (err) {
+            logger.warn('[Engine.execMonitor]', 'watch drop failed:', err);
+          }
+
+          delete this.systems['watch'];
+          try {
+            await this.loadSystems();
+          } catch (err) {
+            logger.error('[Engine.execMonitor]', 'watch reload failed:', err);
+          }
+        }
+      }
     } catch (err) {
       logger.error('[Engine.execMonitor]', `monitor pass failed:`, err);
     } finally {
       if (this.tasks[taskId] === task && !this.paused) this.schedule(task, task.schedule, taskId);
-    }
-  }
-
-  // one monitor pass: log state, ping mcps, reload the dead ones, check browser
-  private async monitorPass() {
-    // log agents and their tasks
-    logger.info('[Engine.execMonitor]', `agents:`);
-    for (const [agentId, agent] of Object.entries(this.agents)) {
-      logger.info('[Engine.execMonitor]', `  ${agentId}:`);
-      logger.info('[Engine.execMonitor]', `  - model: ${agent.model.model}`);
-      logger.info('[Engine.execMonitor]', `  - channels: ${Object.keys(agent.channels)}`);
-      logger.info('[Engine.execMonitor]', `  - tools: ${[...new Set(Object.values(agent.tools).map(t => t.meta.group))].join(',')}`);
-    }
-
-    logger.info('[Engine.execMonitor]', `tasks:`);
-    for (const [taskId, task] of Object.entries(this.tasks)) {
-      logger.info('[Engine.execMonitor]', `  ${taskId}`);
-      logger.info('[Engine.execMonitor]', `  - agent: ${task.agent?.id}`);
-      logger.info('[Engine.execMonitor]', `  - input: ${task.input?.slice(0, 32)}`);
-      logger.info('[Engine.execMonitor]', `  - schedule: ${task.schedule}ms`);
-    }
-
-    // check mcp servers: ping each connection, reload the ones that fail
-    logger.info('[Engine.execMonitor]', `mcps:`);
-    for (const [mcpId, config] of Object.entries(this.config.mcps || {})) {
-      if (!config.enabled) continue;
-
-      const mcp = this.mcps[mcpId];
-      const alive = mcp ? await mcp.ping() : false;
-
-      logger.info('[Engine.execMonitor]', `  ${mcpId}:`);
-      logger.info('[Engine.execMonitor]', `  - tools: ${mcp ? Object.keys(mcp.tools).length : 0}`);
-      logger.info('[Engine.execMonitor]', `  - status: ${alive ? 'online' : 'offline'}`);
-
-      if (alive) continue;
-
-      // drop the dead connection (expired session, dead process) and
-      // reconnect only this mcp
-      logger.warn('[Engine.execMonitor]', `mcp "${mcpId}" is offline, reloading`);
-      try {
-        if (mcp) await this.dropMcp(mcpId);
-      } catch (err) {
-        logger.warn('[Engine.execMonitor]', `mcp "${mcpId}" drop failed:`, err);
-      }
-      try {
-        await this.loadMcp(mcpId, config);
-      } catch (err) {
-        logger.error('[Engine.execMonitor]', `mcp "${mcpId}" reload failed:`, err);
-      }
-    }
-
-    // check browser system: a crashed chromium process leaves a stale
-    // cdp connection, so ping it and rebuild the whole system when dead
-    const browser = this.systems['browser'] as BrowserSystem | undefined;
-    if (browser) {
-      let alive = false;
-      try {
-        alive = await browser.ping();
-      } catch (err) {
-        logger.warn('[Engine.execMonitor]', 'browser ping failed:', err);
-      }
-
-      logger.info('[Engine.execMonitor]', `browser:`);
-      logger.info('[Engine.execMonitor]', `  - mode: ${browser.browserMode}`);
-      logger.info('[Engine.execMonitor]', `  - status: ${alive ? 'online' : 'offline'}`);
-
-      if (!alive && browser.browserMode !== 'none') {
-        logger.warn('[Engine.execMonitor]', 'browser is offline, reloading');
-
-        try {
-          await browser.drop();
-        } catch (err) {
-          logger.warn('[Engine.execMonitor]', 'browser drop failed:', err);
-        }
-
-        delete this.systems['browser'];
-        try {
-          await this.loadSystems();
-        } catch (err) {
-          logger.error('[Engine.execMonitor]', 'browser reload failed:', err);
-        }
-      }
     }
   }
 
@@ -1117,6 +1170,11 @@ export default class Engine {
     } catch { }
 
     logger.info('[Engine.execSweep]', `removed ${removed} idle chat(s), keeping ${keep.size} continuous chat(s)`);
+
+    // systemd appends stdout/stderr to marvin.log; copy it to a timestamped
+    // archive and rewrite the live file with only its most recent lines
+    const archive = archiveLogFile(join(this.work, 'logs', 'marvin.log'));
+    if (archive) logger.info('[Engine.execSweep]', `log archived to ${archive}`);
 
     // back off while there is nothing to reclaim, but stay bounded so a newly
     // idle chat is never left around for long; reset on a productive pass

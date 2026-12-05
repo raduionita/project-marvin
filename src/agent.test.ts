@@ -240,9 +240,41 @@ test('sendChat emits one progress event per loop step', async () => {
     [2, 'in_progress'],
     [2, 'complete'],
   ]);
-  expect(events[1]!.title).toContain('mock_tool');
+  // the title is the assistant message (first line), tools go on the details
+  expect(events[0]!.title).toBe('Thinking…');
+  expect(events[0]!.details).toBe('Step 1');
+  expect(events[1]!.title).toBe('checking');
+  expect(events[1]!.details).toContain('tools: mock_tool');
+  expect(events[2]!.title).toBe('checking');
   expect(events[2]!.output).toBe('done');
-  expect(events.at(-1)!.title).toBe('Step 2');
+  expect(events.at(-1)!.title).toBe('the answer');
+  expect(events.at(-1)!.status).toBe('complete');
+});
+
+test('sendChat progress titles stay short and fall back to the tools', async () => {
+  const engine = buildTestEngine();
+  const agent = engine.agents['marvin']!;
+  const long = 'x'.repeat(constants.RUN_TITLE_MAX_CHARS * 2);
+  const replies: Reply[] = [
+    {
+      id: 'r1', stop: false, finish: 'stop', usage: { completion: 1, prompt: 1 },
+      message: { role: 'assistant', content: '', tools: [{ id: 't1', name: 'mock_tool', arguments: {} }] },
+    },
+    {
+      id: 'r2', stop: true, finish: 'stop', usage: { completion: 1, prompt: 1 },
+      message: { role: 'assistant', content: long },
+    },
+  ];
+  engine.models['mock.model']!.sendChat = async () => replies.shift()!;
+
+  const events: RunEvent[] = [];
+  await agent.sendChat('chat-1', 'go', false, 5, 0, event => { events.push(event); });
+
+  // no content: the title names the tool that ran
+  expect(events[1]!.title).toBe('Using mock_tool');
+  // long content: first line, capped
+  expect(events.at(-1)!.title.length).toBe(constants.RUN_TITLE_MAX_CHARS + 3);
+  expect(events.at(-1)!.title.endsWith('...')).toBe(true);
 });
 
 test('sendChat ignores a failing progress observer', async () => {

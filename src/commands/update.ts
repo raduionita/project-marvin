@@ -265,7 +265,7 @@ if ! healthy; then rollback; fi
 # old logs (they belong to the version that was just replaced)
 rm -rf "$BACKUP" "$ARCHIVE"
 : > "$WORK/logs/marvin.log" 2>/dev/null || true
-rm -f "$WORK/logs/marvin.log".* 2>/dev/null || true
+rm -f "$WORK"/logs/marvin.*.log 2>/dev/null || true
 rm -f "$WORK/update.lock"
 
 log "updated to v$VERSION"

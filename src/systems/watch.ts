@@ -38,6 +38,11 @@ export default class WatchSystem extends System {
     this.watchers = [];
   }
 
+  // health probe for the engine monitor: at least one watcher must be alive
+  ping(): boolean {
+    return this.watchers.length > 0;
+  }
+
   // debounce + serialization live in the engine, so every writer
   // (tasks add, manual edits, atomic saves) shares one reload path
   handleChange(filename?: string) {

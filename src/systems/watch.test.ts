@@ -156,3 +156,22 @@ test('watch handleError does not reload the engine', () => {
 
   expect(counter.requests).toBe(0);
 });
+
+test('watch ping reports whether any watcher is alive', async () => {
+  const engine = buildEngine();
+  writeFileSync(join(engine.work, 'marvin.json'), '{}');
+  countRequests(engine);
+
+  const system = new WatchSystem(engine);
+  expect(system.ping()).toBe(false);
+
+  await system.load();
+  try {
+    expect(system.ping()).toBe(true);
+  } finally {
+    await system.drop();
+    rmSync(engine.work, { recursive: true, force: true });
+  }
+
+  expect(system.ping()).toBe(false);
+});

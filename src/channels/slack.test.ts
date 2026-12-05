@@ -601,7 +601,7 @@ test('E2E: app_mention → LLM → Slack reply', async () => {
   expect(working.blocks![0].type).toBe('plan');
   expect(working.blocks![0].block_id).toBe('plan-C123-1700000000.001');
   expect(working.blocks![0].title).toBe('marvin');
-  expect(planTasks(working.blocks)[0]!.title).toBe('Step 1');
+  expect(planTasks(working.blocks)[0]!.title).toBe('Thinking…');
   expect(planTasks(working.blocks)[0]!.status).toBe('in_progress');
 
   expect(channel.mockWeb.updateCalls.length).toBeGreaterThan(0);

@@ -337,13 +337,15 @@ export default class SlackChannel extends Channel {
     return last!;
   }
 
-  // rich_text wrapper for task card details/output
+  // rich_text wrapper for task card details/output; slack needs one section
+  // per line because a rich_text_section cannot contain line breaks
   protected static richText(text: string) {
     return {
       type: 'rich_text',
-      elements: [
-        { type: 'rich_text_section', elements: [{ type: 'text', text }] },
-      ],
+      elements: text.split('\n').map(line => ({
+        type: 'rich_text_section',
+        elements: [{ type: 'text', text: line }],
+      })),
     };
   }
 
