@@ -338,11 +338,16 @@ export default class SlackChannel extends Channel {
   }
 
   // rich_text wrapper for task card details/output; slack needs one section
-  // per line because a rich_text_section cannot contain line breaks
+  // per line because a rich_text_section cannot contain line breaks. blank
+  // lines are skipped: a text element must have at least one character, so
+  // an empty section makes slack reject the whole block (invalid_blocks).
   protected static richText(text: string) {
+    const lines = text.split('\n').filter(line => line.trim().length > 0);
+    if (lines.length === 0) return undefined;
+
     return {
       type: 'rich_text',
-      elements: text.split('\n').map(line => ({
+      elements: lines.map(line => ({
         type: 'rich_text_section',
         elements: [{ type: 'text', text: line }],
       })),
@@ -351,6 +356,8 @@ export default class SlackChannel extends Channel {
 
   // one task card + a compact context footer, instead of three markdown posts
   protected static cardBlocks(options: { taskId: string; title: string; status: string; details?: string; output?: string; footer?: string }) {
+    const details = SlackChannel.richText(options.details || '');
+    const output = SlackChannel.richText(options.output || '');
     const blocks: any[] = [
       {
         type: 'task_card',
@@ -358,8 +365,8 @@ export default class SlackChannel extends Channel {
         // task_card.title is a plain string, not a text object
         title: options.title,
         status: options.status,
-        ...(options.details ? { details: SlackChannel.richText(options.details) } : {}),
-        ...(options.output ? { output: SlackChannel.richText(options.output) } : {}),
+        ...(details ? { details } : {}),
+        ...(output ? { output } : {}),
       },
     ];
 
@@ -421,13 +428,17 @@ export default class SlackChannel extends Channel {
         type: 'plan',
         block_id: plan.id,
         title: plan.title,
-        tasks: plan.tasks.map(task => ({
-          task_id: task.id,
-          title: task.title,
-          status: task.status,
-          ...(task.details ? { details: SlackChannel.richText(task.details) } : {}),
-          ...(task.output ? { output: SlackChannel.richText(task.output) } : {}),
-        })),
+        tasks: plan.tasks.map(task => {
+          const details = SlackChannel.richText(task.details || '');
+          const output = SlackChannel.richText(task.output || '');
+          return {
+            task_id: task.id,
+            title: task.title,
+            status: task.status,
+            ...(details ? { details } : {}),
+            ...(output ? { output } : {}),
+          };
+        }),
       },
     ];
   }

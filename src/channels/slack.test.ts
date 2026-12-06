@@ -1,11 +1,11 @@
 import { test, expect } from 'bun:test';
 import { ChatPostMessageArguments, ChatPostMessageResponse, ChatUpdateArguments, ChatUpdateResponse } from '@slack/web-api';
-import { mkdtempSync } from 'fs';
+import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import Engine from '../engine.js';
 import { captureLogger } from '../helpers/tests.js';
-import { Config, Message, Model, Chat, Reply } from '../types.js';
+import { Config, Message, Model, Chat, Reply, Plan } from '../types.js';
 import { Agent } from '../agent.js';
 import SlackChannel from './slack.js';
 import { type HandlerParams, type ISocketModeClient, type IWebClient } from './slack.js'
@@ -1362,4 +1362,66 @@ test('notify() returns false without a web client or DM target', async () => {
   channel.mockWeb.setConversationListResult({ ok: true, channels: [] });
   await channel.load();
   expect(await channel.notify('no DM')).toBe(false);
+});
+
+test('plan cards skip blank lines so no Slack text element is empty', async () => {
+  const { channel, engine } = buildEngine();
+  await channel.load();
+  const posted = okResult('9.6');
+  channel.mockWeb.setPostMessageResult(posted);
+
+  const plan: Plan = {
+    id: 'plan-blank-lines',
+    title: 'run',
+    tasks: [
+      {
+        id: 'step-1',
+        title: 'first',
+        status: 'in_progress',
+        details: 'line one\n\nline two\n   \nline three',
+      },
+      {
+        id: 'step-2',
+        title: 'second',
+        status: 'complete',
+        output: '\n\nanswer\n\nmore\n\n',
+      },
+      {
+        id: 'step-3',
+        title: 'third',
+        status: 'complete',
+        details: '  \n ',
+        output: '\n',
+      },
+    ],
+  };
+
+  const res = await channel.startPlan(plan, {
+    role: 'assistant',
+    content: 'run',
+    group: 'C123',
+    thread: '1700000000.001',
+  } as Message);
+  expect(res.ok).toBe(true);
+
+  const tasks = planTasks(channel.mockWeb.postMessageCalls[0]!.blocks);
+  const texts = (value: any): string[] =>
+    (value?.elements || []).flatMap((section: any) => section.elements.map((el: any) => el.text));
+
+  expect(texts(tasks[0]!.details)).toEqual(['line one', 'line two', 'line three']);
+  expect(texts(tasks[1]!.output)).toEqual(['answer', 'more']);
+  // whitespace-only content is omitted instead of sending an empty rich_text
+  expect(tasks[2]!.details).toBeUndefined();
+  expect(tasks[2]!.output).toBeUndefined();
+
+  // slack rejects any text element shorter than one character
+  for (const task of tasks) {
+    for (const value of [task.details, task.output]) {
+      for (const section of value?.elements || []) {
+        expect(section.elements.every((el: any) => el.text.length > 0)).toBe(true);
+      }
+    }
+  }
+
+  rmSync(engine.work, { recursive: true, force: true });
 });
