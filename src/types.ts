@@ -299,6 +299,8 @@ export interface Result {
   // true when the run stopped at maxSteps or its time budget, so the content
   // is a partial answer and must not be published as a finished result
   truncated?: boolean;
+  // true when the loop ended through end_chat: an empty content is not an error
+  controlStop?: boolean;
 }
 
 // structured run progress (one plan message per run, tasks per loop step)
@@ -338,4 +340,6 @@ export interface RunEvent {
   title: string;
   details?: string;
   output?: string;
+  // drop this step from the plan (control tools such as end_chat)
+  remove?: boolean;
 }

@@ -61,6 +61,39 @@ test('a run keeps one plan message and upserts one task per step', async () => {
   expect(replies[0]!.thread).toBe('m1');
 });
 
+test('a removed step disappears from the plan', async () => {
+  const { channel, updates, replies } = fakeChannel();
+  const run = new PlanRun('plan-remove', 'marvin · digest', [{ channel, group: 'C1' }]);
+
+  await run.handle({ step: 1, status: 'in_progress', title: 'Step 1' });
+  await run.handle({ step: 2, status: 'in_progress', title: 'Thinking…' });
+  // end_chat removes its own step instead of leaving an empty one
+  await run.handle({ step: 2, status: 'complete', title: '', remove: true });
+
+  expect(await run.finish('done')).toBe(true);
+
+  const tasks = updates.at(-1)!.tasks;
+  expect(tasks.map(task => task.id)).toEqual(['step-1']);
+  expect(replies[0]!.content).toBe('done');
+});
+
+test('a run with only control steps keeps one completed row for the reply', async () => {
+  const { channel, starts, updates, replies } = fakeChannel();
+  const run = new PlanRun('plan-remove-all', 'marvin · digest', [{ channel, group: 'C1' }]);
+
+  await run.handle({ step: 1, status: 'in_progress', title: 'Thinking…' });
+  await run.handle({ step: 1, status: 'complete', title: '', remove: true });
+
+  // the plan message must exist for the answer to be posted as its thread reply
+  expect(await run.finish('the answer')).toBe(true);
+  expect(starts.length).toBe(1);
+  const task = updates.at(-1)!.tasks.at(-1)!;
+  expect(task.title).toBe('Done');
+  expect(task.status).toBe('complete');
+  expect(task.details).toBeUndefined();
+  expect(replies[0]!.content).toBe('the answer');
+});
+
 test('the final answer is sent as a reply without the plan output cap', async () => {
   const { channel, updates, replies } = fakeChannel();
   const run = new PlanRun('plan-2', 'marvin · digest', [{ channel, group: 'C1' }]);

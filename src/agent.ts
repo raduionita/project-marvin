@@ -248,6 +248,12 @@ export class Agent {
     return {tool: tool, error: `tool ${tool} NOT found`};
   }
 
+  // control tools (end_chat) drive the loop but never show in the run plan
+  protected isControlTool(name: string): boolean {
+    const tool = this.tools[name] || this.engine.tools[name];
+    return tool?.meta.group === 'control';
+  }
+
   // exec chat // agent loop
   async sendChat(chatId: string | undefined, message: string, memorize = true, maxSteps = constants.DEFAULT_MAX_STEPS, runTimeoutMs = 0, onEvent?: (event: RunEvent) => void | Promise<void>) : Promise<Result> {
     try {
@@ -269,6 +275,8 @@ export class Agent {
       let truncated = false;
       let usage = chat.usage || 0;
       let empty = false;
+      let controlStop = false;
+      let finalAnswer = '';
 
       // cooperative run budget: checked before each model call
       const deadline = runTimeoutMs > 0 ? Date.now() + runTimeoutMs : 0;
@@ -302,35 +310,58 @@ export class Agent {
         reply = await this.model.sendChat({ ...chat, messages });
         // count usage
         usage += reply.usage.completion + reply.usage.prompt;
-        // empty when no content & no tools
-        empty = reply.message.content?.trim() === '' && reply.message.tools?.length === 0;
 
-        // persist assistant reply to chat history
-        chat.messages.push({ role: 'assistant', content: reply.message.content?.trim() || '', tools: reply.message.tools });
+        // control tools (end_chat) end the loop and never show on the card
+        const calls = reply.message.tools || [];
+        const content = reply.message.content?.trim() || '';
+        const controlOnly = calls.length > 0 && calls.every(call => this.isControlTool(call.name));
+        const stopCall = calls.find(call => (this.tools[call.name] || this.engine.tools[call.name])?.stop);
+        const stopAnswer = controlOnly && stopCall && typeof stopCall.arguments?.answer === 'string'
+          ? stopCall.arguments.answer.trim()
+          : '';
+        const resolved = content || stopAnswer;
+        const stopping = Boolean(stopCall);
+        const toolNames = calls.map(call => call.name).filter(name => !this.isControlTool(name));
+
+        // empty when no content & no tools
+        empty = resolved === '' && calls.length === 0;
+
+        // persist assistant reply to chat history, using the end_chat answer when present
+        chat.messages.push({ role: 'assistant', content: resolved, tools: reply.message.tools });
 
         ended = reply.stop || ended || empty;
 
-        // progress: a short title says what this step decided (the assistant
-        // message, first line only), the details carry the full text + tools
-        const toolNames = (reply.message.tools || []).map(t => t.name);
-        const content = reply.message.content?.trim() || '';
-        const line = content.split('\n').find(part => part.trim())?.trim() || '';
-        const title = line
-          ? truncate(line, constants.RUN_TITLE_MAX_CHARS)
-          : toolNames.length
-            ? truncate(`Using ${toolNames.join(', ')}`, constants.RUN_TITLE_MAX_CHARS)
-            : `Step ${steps}`;
-        const details = [
-          content ? truncate(content, constants.SLACK_PLAN_DETAILS_MAX_CHARS) : '',
-          toolNames.length ? `tools: ${toolNames.join(', ')}` : '',
-        ].filter(Boolean).join('\n');
+        // card text is built for visible steps only, reused after the tools run
+        let progressTitle = '';
+        let progressDetails: string | undefined;
 
-        await emit({
-          step: steps,
-          status: ended ? 'complete' : 'in_progress',
-          title,
-          details: details || undefined,
-        });
+        // end_chat-only replies leave no step on the card; the answer posts as a reply
+        if (controlOnly) {
+          if (stopCall) {
+            controlStop = true;
+            finalAnswer = resolved;
+          }
+          await emit({ step: steps, status: 'complete', title: '', remove: true });
+        } else {
+          // progress: a short title says what this step decided
+          const line = content.split('\n').find(part => part.trim())?.trim() || '';
+          progressTitle = line
+            ? truncate(line, constants.RUN_TITLE_MAX_CHARS)
+            : toolNames.length
+              ? truncate(`Using ${toolNames.join(', ')}`, constants.RUN_TITLE_MAX_CHARS)
+              : `Step ${steps}`;
+          progressDetails = [
+            content ? truncate(content, constants.SLACK_PLAN_DETAILS_MAX_CHARS) : '',
+            toolNames.length ? `tools: ${toolNames.join(', ')}` : '',
+          ].filter(Boolean).join('\n') || undefined;
+
+          await emit({
+            step: steps,
+            status: ended || stopping ? 'complete' : 'in_progress',
+            title: progressTitle,
+            details: progressDetails,
+          });
+        }
 
         // execute any tool calls (engine tools, mcp __ tools via callTool)
         for (const call of reply.message.tools || []) {
@@ -353,7 +384,7 @@ export class Agent {
 
         // progress: tools for this step finished, so this loop step is done
         if (toolNames.length) {
-          await emit({ step: steps, status: 'complete', title, details: details || undefined, output: 'done' });
+          await emit({ step: steps, status: 'complete', title: progressTitle, details: progressDetails, output: 'done' });
         }
 
         // trim result, this can be really big
@@ -375,8 +406,10 @@ export class Agent {
       // auto-memorize: summarize this chat via memory_remember (persistent chats only)
       if (memorize && chatId) await this.sendTool(chat, 'memory_remember');
 
-      logger.debug('[Agent.sendChat]', `chatId=${chatId} agent=${this.id}, reply=${reply?.message?.content?.slice(0, 32)}`);
-      return { content: (reply?.message?.content || '').trim(), steps: steps, usage: usage, truncated: truncated };
+      // end_chat-only runs publish its answer argument, never the empty message
+      const content = controlStop ? finalAnswer : (reply?.message?.content || '').trim();
+      logger.debug('[Agent.sendChat]', `chatId=${chatId} agent=${this.id}, reply=${content.slice(0, 32)}`);
+      return { content, steps, usage, truncated, ...(controlStop ? { controlStop } : {}) };
     } catch (err) {
       logger.error('[Agent.sendChat]', `chatId=${chatId} agent=${this.id}`, readError(err));
       return { content: '', steps: 0, error: (err as Error).message };

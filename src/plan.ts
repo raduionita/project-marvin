@@ -38,6 +38,28 @@ export class PlanRun {
   async handle(event: RunEvent): Promise<void> {
     if (this.closed) return;
 
+    // control steps are dropped so end_chat never appears on the card
+    if (event.remove) {
+      const id = `${STEP_PREFIX}${event.step}`;
+      const rest = this.plan.tasks.filter(t => t.id !== id);
+
+      if (rest.length) {
+        this.plan.tasks = rest;
+      } else {
+        // keep one completed row so the plan message stays valid and hosts the reply
+        const task = this.plan.tasks.find(t => t.id === id);
+        if (task) {
+          task.title = 'Done';
+          task.status = 'complete';
+          delete task.details;
+          delete task.output;
+        }
+      }
+
+      void this.kick();
+      return;
+    }
+
     const task = this.plan.tasks.find(t => t.id === `${STEP_PREFIX}${event.step}`);
     if (task) {
       task.title = truncate(event.title, constants.SLACK_PLAN_TITLE_MAX_CHARS);
@@ -138,6 +160,9 @@ export class PlanRun {
   }
 
   protected async push(): Promise<void> {
+    // never post or update a plan with no visible steps
+    if (!this.plan.tasks.length) return;
+
     const plan: Plan = { ...this.plan, tasks: this.plan.tasks.map(t => ({ ...t })) };
 
     for (let i = 0; i < this.targets.length; i++) {

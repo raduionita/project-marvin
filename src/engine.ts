@@ -1289,6 +1289,12 @@ export default class Engine {
       if (result.truncated) {
         skipped = 'hit its step/time limit';
       } else if (!content) {
+        // end_chat without text or an answer is a clean stop, not a failed run
+        if (result.controlStop) {
+          logger.warn('[Engine.execTask]', `task ${taskId} stopped via end_chat with no answer, keeping the plan steps`);
+          await plan.finish();
+          return;
+        }
         skipped = 'produced an empty result';
       } else if (content.length < minContentChars) {
         skipped = `result too short (${content.length} < ${minContentChars})`;

@@ -12,7 +12,12 @@ export default class EndChatTool extends Tool {
       description: 'Call this tool ONLY when ready to give the final, definitive answer to the user.',
       parameters: {
         type: 'object',
-        properties: {},
+        properties: {
+          answer: {
+            type: 'string',
+            description: 'Optional final answer, used when the assistant message has no text.',
+          },
+        },
         required: [],
       }
     },

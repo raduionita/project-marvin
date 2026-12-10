@@ -1089,6 +1089,43 @@ test('execTask publishes through the plan and skips the fallback message', async
   rmSync(engine.work, { recursive: true, force: true });
 });
 
+test('execTask does not report an empty result when end_chat stopped the run', async () => {
+  const engine = buildEngine();
+  engine.state = 'exec';
+  const agent = new Agent(engine, { id: 'marvin', enabled: true, identity: '', channels: { test: 'C1' }, model: {} as never });
+  engine.agents['marvin'] = agent;
+
+  const updates: Plan[] = [];
+  const messages: Message[] = [];
+  engine.channels['test'] = {
+    sendMessage: async (message: Message) => { messages.push(message); return { ts: '1', ok: true, error: '' }; },
+    startPlan: async () => ({ ok: true, ref: { channel: 'C1', messageId: 'm1' } }),
+    updatePlan: async (_ref: PlanRef, plan: Plan) => { updates.push(plan); return { ok: true }; },
+  } as never;
+
+  agent.sendChat = async (_chatId, _message, _memorize, _maxSteps, _runTimeoutMs, onEvent) => {
+    await onEvent?.({ step: 1, status: 'in_progress', title: 'Thinking…', details: 'Step 1' });
+    await onEvent?.({ step: 1, status: 'complete', title: '', remove: true });
+    return { content: '', steps: 1, usage: 0, controlStop: true };
+  };
+
+  engine.tasks['control'] = {
+    id: 'control', enabled: true, type: 'task', agent, schedule: 60_000, timeout: null, input: 'x',
+  };
+
+  await engine.execTask('control');
+
+  // no error text and no fallback card, the card just closes its only step
+  const final = updates.at(-1)!;
+  expect(final.tasks.at(-1)!.title).toBe('Done');
+  expect(final.tasks.at(-1)!.status).toBe('complete');
+  expect(final.tasks.at(-1)!.output).toBeUndefined();
+  expect(messages.length).toBe(0);
+
+  clearTimeout(engine.tasks['control']!.timeout!);
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
 test('execTask skips missing, disabled, inputless, and agentless tasks and reschedules', async () => {
   const engine = buildEngine();
   engine.state = 'exec';

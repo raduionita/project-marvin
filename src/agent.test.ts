@@ -424,7 +424,97 @@ test('sendChat stops the AI loop when end chat tool call is found', async () => 
 
   // Should only call the model once - the end chat causes an immediate exit
   expect((engine.models['mock.model'] as MockModel).callCount).toBe(1);
-  expect(result!.content).toBe(''); // The end chat content is empty in our reply
+  // the empty assistant message falls back to the end_chat answer argument
+  expect(result!.content).toBe('done');
+  expect(result!.controlStop).toBe(true);
+});
+
+test('sendChat hides end_chat from the plan and uses its answer argument', async () => {
+  const engine = buildTestEngine();
+
+  (engine.models['mock.model'] as MockModel).setReply({
+    id: 'reply-answer',
+    stop: false,
+    finish: 'tool_calls',
+    usage: { completion: 5, prompt: 10 },
+    message: {
+      role: 'assistant',
+      content: '',
+      tools: [{ id: 'final-1', name: 'end_chat', arguments: { answer: 'the final answer' } }],
+    },
+  } as Reply);
+
+  const events: RunEvent[] = [];
+  const result = await engine.agents['marvin']!.sendChat(
+    'chat-1', 'hello', false, constants.DEFAULT_MAX_STEPS, 0, event => { events.push(event); },
+  );
+
+  expect(result.content).toBe('the final answer');
+  expect(result.controlStop).toBe(true);
+  // the step is removed, so end_chat never shows on the card
+  expect(events[0]).toEqual({ step: 1, status: 'in_progress', title: 'Thinking…', details: 'Step 1' });
+  expect(events[1]).toEqual({ step: 1, status: 'complete', title: '', remove: true });
+
+  // the answer is kept in history so the next turn sees what was said
+  const assistant = engine.agents['marvin']!.loadChat('chat-1')!.messages.find(m => m.role === 'assistant')!;
+  expect(assistant.content).toBe('the final answer');
+});
+
+test('sendChat prefers the assistant text over the end_chat answer', async () => {
+  const engine = buildTestEngine();
+
+  (engine.models['mock.model'] as MockModel).setReply({
+    id: 'reply-content',
+    stop: false,
+    finish: 'tool_calls',
+    usage: { completion: 5, prompt: 10 },
+    message: {
+      role: 'assistant',
+      content: 'the real answer',
+      tools: [{ id: 'final-1', name: 'end_chat', arguments: { answer: 'ignored' } }],
+    },
+  } as Reply);
+
+  const result = await engine.agents['marvin']!.sendChat('chat-1', 'hello');
+
+  expect(result.content).toBe('the real answer');
+  expect(result.controlStop).toBe(true);
+});
+
+test('sendChat keeps real tools visible when end_chat is also called', async () => {
+  const engine = buildTestEngine();
+
+  (engine.models['mock.model'] as MockModel).setReply({
+    id: 'reply-mixed',
+    stop: false,
+    finish: 'tool_calls',
+    usage: { completion: 5, prompt: 10 },
+    message: {
+      role: 'assistant',
+      content: 'done',
+      tools: [
+        { id: 'tool-1', name: 'mock_tool', arguments: {} },
+        { id: 'final-1', name: 'end_chat', arguments: {} },
+      ],
+    },
+  } as Reply);
+
+  const events: RunEvent[] = [];
+  const result = await engine.agents['marvin']!.sendChat(
+    'chat-1', 'hello', false, constants.DEFAULT_MAX_STEPS, 0, event => { events.push(event); },
+  );
+
+  expect(result.content).toBe('done');
+  expect(events[1]!.details).toContain('tools: mock_tool');
+  expect(JSON.stringify(events)).not.toContain('end_chat');
+});
+
+test('end_chat exposes an optional answer argument', () => {
+  const tool = new EndChatTool(mockEngine());
+  const params = tool.meta.function.parameters as { properties: Record<string, { type: string }>; required: string[] };
+
+  expect(params.properties['answer']!.type).toBe('string');
+  expect(params.required).toEqual([]);
 });
 
 test('sendChat answers the end_chat tool_call_id so the history stays valid', async () => {
