@@ -10,11 +10,10 @@ export interface PlanTarget {
 }
 
 const STEP_PREFIX = 'step-';
-const RESULT_ID = 'result';
 
 // One plan message per run: the first step event posts it, every later step
-// updates the same message (same block_id) in place. Success ends with a
-// dedicated "Answer" task; failure marks the active step.
+// updates the same message (same block_id) in place. Success posts the final
+// answer as a reply under that message; failure marks the active step.
 export class PlanRun {
   public readonly plan: Plan;
   protected refs: (PlanRef | undefined)[];
@@ -59,8 +58,8 @@ export class PlanRun {
     void this.kick();
   }
 
-  // success: the answer becomes the dedicated last task; failure marks the
-  // active step so the plan never shows a fake completion
+  // success: mark the active step complete and post the answer as a reply
+  // under the plan message; failure marks the active step
   async finish(content?: string, error?: string): Promise<boolean> {
     this.closed = true;
     const answer = (content || '').trim();
@@ -74,23 +73,41 @@ export class PlanRun {
     } else if (answer) {
       const step = [...this.plan.tasks].reverse().find(t => t.id.startsWith(STEP_PREFIX));
       if (step) step.status = 'complete';
-
-      this.plan.tasks = this.plan.tasks.filter(t => t.id !== RESULT_ID);
-      this.plan.tasks.push({
-        id: RESULT_ID,
-        title: 'Answer',
-        status: 'complete',
-        output: truncate(answer, constants.SLACK_PLAN_OUTPUT_MAX_CHARS),
-      });
     }
 
     if (!this.plan.tasks.length) return false;
 
     this.cap();
     await this.kick();
+
+    // the final answer lives in the plan message's thread, never as a card task
+    if (answer && !error) await this.reply(answer);
+
     // true when at least one plan message exists: even a partial fan-out must
     // not fall back to sendMessage and duplicate the result
     return this.posted;
+  }
+
+  // post the final answer under each posted plan message, best effort only
+  protected async reply(answer: string): Promise<void> {
+    for (let i = 0; i < this.targets.length; i++) {
+      const target = this.targets[i]!;
+      const ref = this.refs[i];
+      if (this.failed[i] || !ref) continue;
+
+      try {
+        const message: Message = {
+          role: 'assistant',
+          content: answer,
+          group: ref.channel || target.group,
+          thread: ref.messageId,
+        };
+        const res = await target.channel.sendMessage(message);
+        if (!res.ok) logger.warn('[PlanRun.reply]', `reply failed for ${target.group}: ${res.error}`);
+      } catch (err) {
+        logger.warn('[PlanRun.reply]', `channel ${target.group} failed:`, (err as Error).message);
+      }
+    }
   }
 
   // one coalesced writer: a single update in flight, the latest state wins
@@ -151,16 +168,10 @@ export class PlanRun {
     }
   }
 
-  // 50 tasks max: reserve the last slot for the final answer
+  // 50 tasks max: keep the newest steps, drop the oldest
   protected cap(): void {
-    const limit = this.plan.tasks.some(t => t.id === RESULT_ID)
-      ? constants.SLACK_PLAN_MAX_TASKS
-      : constants.SLACK_PLAN_MAX_TASKS - 1;
-
-    while (this.plan.tasks.length > limit) {
-      const index = this.plan.tasks.findIndex(t => t.id !== RESULT_ID);
-      if (index < 0) break;
-      this.plan.tasks.splice(index, 1);
+    while (this.plan.tasks.length > constants.SLACK_PLAN_MAX_TASKS) {
+      this.plan.tasks.shift();
     }
   }
 }

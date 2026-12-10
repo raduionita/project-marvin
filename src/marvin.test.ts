@@ -223,13 +223,16 @@ test('full flow: slack research request replies in the thread', async () => {
   // web_search really executed (the real tool against the fake browser page)
   expect(browser.pagesOpened).toBe(1);
 
-  // the final Slack reply updates the single plan in the thread
+  // the plan card holds only the steps, the answer replies under it
   const posted = channel.mockWeb.updateCalls.at(-1)!;
   const tasks = (posted.blocks![0] as any).tasks;
-  expect(tasks.at(-1).title).toBe('Answer');
-  expect(tasks.at(-1).output.elements[0].elements[0].text).toBe('Here is the history of coffee...');
+  expect(tasks.every((task: any) => task.task_id.startsWith('step-'))).toBe(true);
   expect(tasks[0].status).toBe('complete');
   expect(posted.channel).toBe('C123');
+
+  const answer = channel.mockWeb.postMessageCalls[1]!;
+  expect(answer.thread_ts).toBe('1700000000.001');
+  expect(answer.blocks![1].text).toBe('Here is the history of coffee...');
 });
 
 test('full flow: the tool results are kept in the chat cache for context', async () => {

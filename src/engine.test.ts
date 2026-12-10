@@ -1054,9 +1054,9 @@ test('execTask publishes through the plan and skips the fallback message', async
 
   const started: Plan[] = [];
   const updates: Plan[] = [];
-  let fallbacks = 0;
+  const messages: Message[] = [];
   engine.channels['test'] = {
-    sendMessage: async () => { fallbacks++; return { ts: '1', ok: true, error: '' }; },
+    sendMessage: async (message: Message) => { messages.push(message); return { ts: '1', ok: true, error: '' }; },
     startPlan: async (plan: Plan) => { started.push(plan); return { ok: true, ref: { channel: 'C1', messageId: 'm1' } }; },
     updatePlan: async (_ref: PlanRef, plan: Plan) => { updates.push(plan); return { ok: true }; },
   } as never;
@@ -1077,10 +1077,13 @@ test('execTask publishes through the plan and skips the fallback message', async
   expect(started[0]!.title).toBe('marvin · plan');
   expect(updates.length).toBeGreaterThan(0);
   const final = updates.at(-1)!;
-  expect(final.tasks.at(-1)!.id).toBe('result');
+  expect(final.tasks.at(-1)!.id).toBe('step-1');
   expect(final.tasks.at(-1)!.status).toBe('complete');
-  expect(final.tasks.at(-1)!.output).toBe('final answer');
-  expect(fallbacks).toBe(0);
+  // the answer is a reply under the plan, not a fallback card
+  expect(messages.length).toBe(1);
+  expect(messages[0]!.content).toBe('final answer');
+  expect(messages[0]!.thread).toBe('m1');
+  expect(messages[0]!.agent).toBeUndefined();
 
   clearTimeout(engine.tasks['plan']!.timeout!);
   rmSync(engine.work, { recursive: true, force: true });

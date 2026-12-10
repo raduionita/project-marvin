@@ -571,10 +571,6 @@ function taskOutput(task: any): string | undefined {
   return task?.output?.elements?.[0]?.elements?.[0]?.text;
 }
 
-function lastPlanOutput(blocks?: any[]): string | undefined {
-  return taskOutput(planTasks(blocks).at(-1));
-}
-
 test('E2E: app_mention → LLM → Slack reply', async () => {
   const { model, channel } = buildEngine({ replies: [reply('Hello there!')] });
   await channel.load();
@@ -593,8 +589,8 @@ test('E2E: app_mention → LLM → Slack reply', async () => {
   expect(acked).toBe(true);
   expect(model.callCount).toBe(1);
 
-  // one plan message is posted, then updated in place (same ts, no new posts)
-  expect(channel.mockWeb.postMessageCalls.length).toBe(1);
+  // one plan message is posted, then updated in place (same ts, no new cards)
+  expect(channel.mockWeb.postMessageCalls.length).toBe(2);
   const working = channel.mockWeb.postMessageCalls[0]!;
   expect(working.channel).toBe('C123');
   expect(working.thread_ts).toBe('1700000000.001');
@@ -609,8 +605,13 @@ test('E2E: app_mention → LLM → Slack reply', async () => {
   const final = channel.mockWeb.updateCalls.at(-1)!;
   const tasks = planTasks(final.blocks);
   expect(tasks[0]!.status).toBe('complete');
-  expect(tasks.at(-1)!.title).toBe('Answer');
-  expect(lastPlanOutput(final.blocks)).toBe('Hello there!');
+  expect(tasks.at(-1)!.task_id.startsWith('step-')).toBe(true);
+  expect(tasks.some((task: any) => task.task_id === 'result')).toBe(false);
+
+  // the final answer is a plain reply in the plan message's thread
+  const answer = channel.mockWeb.postMessageCalls[1]!;
+  expect(answer.thread_ts).toBe('1700000000.001');
+  expect(answer.blocks![1]!.text).toBe('Hello there!');
 });
 
 test('E2E: app_mention runs tools then posts the final answer', async () => {
@@ -629,16 +630,16 @@ test('E2E: app_mention runs tools then posts the final answer', async () => {
   await channel.mockSok.emit('app_mention', mentionEvent({ text: '<@U12345678> what is today?' }));
 
   expect(model.callCount).toBe(2);
-  expect(channel.mockWeb.postMessageCalls.length).toBe(1);
+  expect(channel.mockWeb.postMessageCalls.length).toBe(2);
   expect(channel.mockWeb.postMessageCalls[0]!.blocks![0].type).toBe('plan');
   const final = channel.mockWeb.updateCalls.at(-1)!;
   const tasks = planTasks(final.blocks);
-  // one task per loop step, then the dedicated answer task
+  // one task per loop step, and the answer is not a card task
   expect(tasks.filter((task: any) => task.task_id.startsWith('step-')).length).toBe(2);
   expect(new Set(tasks.map((task: any) => task.task_id)).size).toBe(tasks.length);
   expect(tasks[0]!.title).toContain('get_date');
   expect(tasks[0]!.status).toBe('complete');
-  expect(lastPlanOutput(final.blocks)).toBe('The date is 1/1/1970');
+  expect(channel.mockWeb.postMessageCalls[1]!.blocks![1]!.text).toBe('The date is 1/1/1970');
 
   // tool result was persisted to the thread's chat history
   const chat = engine.agents['marvin']!.loadChat('slack-C123-1700000000.001');
@@ -661,12 +662,16 @@ test('E2E: message (im) → LLM → Slack DM reply', async () => {
   });
 
   expect(model.callCount).toBe(1);
-  expect(channel.mockWeb.postMessageCalls.length).toBe(1);
+  expect(channel.mockWeb.postMessageCalls.length).toBe(2);
   expect(channel.mockWeb.postMessageCalls[0]!.channel).toBe('D123');
   expect(channel.mockWeb.postMessageCalls[0]!.blocks![0].type).toBe('plan');
   const final = channel.mockWeb.updateCalls.at(-1)!;
   expect(final.channel).toBe('D123');
-  expect(lastPlanOutput(final.blocks)).toBe('Direct message reply');
+
+  // the answer replies under the plan card, inside the user's thread
+  const answer = channel.mockWeb.postMessageCalls[1]!;
+  expect(answer.thread_ts).toBe('1700000000.003');
+  expect(answer.blocks![1]!.text).toBe('Direct message reply');
 });
 
 test('E2E: non-im message events are acknowledged and ignored', async () => {
@@ -825,7 +830,7 @@ test('E2E: empty AI content posts the (no response) placeholder', async () => {
 
   await channel.mockSok.emit('app_mention', mentionEvent());
 
-  expect(lastPlanOutput(channel.mockWeb.updateCalls.at(-1)!.blocks)).toBe('(no response)');
+  expect(channel.mockWeb.postMessageCalls[1]!.blocks![1]!.text).toBe('(no response)');
 });
 
 test('E2E: missing agent does not crash and posts a hint', async () => {
@@ -866,8 +871,8 @@ test('E2E: a scheduled task publishes its result through Slack', async () => {
 
   await engine.execTask('digest');
 
-  // channel flow: one plan message, final answer as its last task
-  expect(channel.mockWeb.postMessageCalls.length).toBe(1);
+  // channel flow: one plan message, then the answer as a thread reply
+  expect(channel.mockWeb.postMessageCalls.length).toBe(2);
   const post = channel.mockWeb.postMessageCalls[0]!;
   expect(post.channel).toBe('C123');
   const plan = post.blocks![0]!;
@@ -878,8 +883,11 @@ test('E2E: a scheduled task publishes its result through Slack', async () => {
   const final = channel.mockWeb.updateCalls.at(-1)!;
   expect(final.ts).toBe('1700000000.008');
   const tasks = planTasks(final.blocks);
-  expect(tasks.at(-1)!.title).toBe('Answer');
-  expect(lastPlanOutput(final.blocks)).toBe('weekly digest');
+  expect(tasks.every((task: any) => task.task_id.startsWith('step-'))).toBe(true);
+
+  const answer = channel.mockWeb.postMessageCalls[1]!;
+  expect(answer.thread_ts).toBe('1700000000.008');
+  expect(answer.blocks![1]!.text).toBe('weekly digest');
 
   clearTimeout(engine.tasks['digest']!.timeout!);
 });
@@ -894,7 +902,7 @@ test('E2E: LLM output is posted to Slack unchanged', async () => {
 
   await channel.mockSok.emit('app_mention', mentionEvent());
 
-  expect(lastPlanOutput(channel.mockWeb.updateCalls.at(-1)!.blocks)).toBe('The answer is 42');
+  expect(channel.mockWeb.postMessageCalls[1]!.blocks![1]!.text).toBe('The answer is 42');
 });
 
 test('E2E: non-JSON LLM output is posted unchanged', async () => {
@@ -907,7 +915,7 @@ test('E2E: non-JSON LLM output is posted unchanged', async () => {
 
   await channel.mockSok.emit('app_mention', mentionEvent());
 
-  expect(lastPlanOutput(channel.mockWeb.updateCalls.at(-1)!.blocks)).toBe('plain text reply');
+  expect(channel.mockWeb.postMessageCalls[1]!.blocks![1]!.text).toBe('plain text reply');
 });
 
 // ============================================================================

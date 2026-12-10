@@ -76,6 +76,7 @@ export class Agent {
     const lines = [
       '## Context',
       `- Date/Time: ${new Date().toUTCString()}`,
+      `- Step budget: ${constants.DEFAULT_MAX_STEPS} per run (finish well before the limit)`,
     ];
 
     if (this.engine.config.settings.memory || this.memory) {
@@ -91,8 +92,12 @@ export class Agent {
 
   // assemble the per-call list: context before the last user message, budget trailing (send-only, never persisted)
   private makeMessages(messages: Message[], context: string, step: number, maxSteps: number, deadline: number): Message[] {
+    const remaining = Math.max(0, maxSteps - step);
     const left = deadline > 0 ? `, ~${Math.max(0, Math.ceil((deadline - Date.now()) / 60000))}m left` : '';
-    const budget: Message = { role: 'user', content: `[Auto-loaded context, not a user request]\n\n- Budget: step ${step} of ${maxSteps}${left}` };
+    const budgetText = remaining <= constants.RUN_FINAL_STEPS
+      ? `- Budget: step ${step} of ${maxSteps}${left}. Final ${remaining} step(s) left: stop calling tools and give your best final answer now.`
+      : `- Budget: step ${step} of ${maxSteps} (${remaining} left)${left}. Finish with a concrete answer well before the limit; prefer fewer, larger tool calls.`;
+    const budget: Message = { role: 'user', content: `[Auto-loaded context, not a user request]\n\n${budgetText}` };
 
     const index = messages.findLastIndex((m) => m.role === 'user');
     if (index === -1) return [...messages, budget];

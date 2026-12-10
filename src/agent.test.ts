@@ -1336,10 +1336,12 @@ test('sendChat injects context before the last user message and never persists i
 
   const sent = model.chats[0]!;
   expect(sent.messages[0]!.role).toBe('system');
+  expect(String(sent.messages[0]!.content)).toContain('limited number of steps per run');
   expect(sent.messages[1]!.role).toBe('user');
   expect(String(sent.messages[1]!.content)).toContain('[Auto-loaded context, not a user request]');
   expect(String(sent.messages[1]!.content)).toContain('## Context');
   expect(String(sent.messages[1]!.content)).toContain('Date/Time:');
+  expect(String(sent.messages[1]!.content)).toContain(`- Step budget: ${constants.DEFAULT_MAX_STEPS}`);
   expect(String(sent.messages[1]!.content)).not.toContain('- Budget:');
   expect(sent.messages[2]).toEqual({ role: 'user', content: 'hello' });
 
@@ -1347,6 +1349,8 @@ test('sendChat injects context before the last user message and never persists i
   const budget = sent.messages[sent.messages.length - 1]!;
   expect(budget.role).toBe('user');
   expect(String(budget.content)).toContain('- Budget: step 1 of');
+  expect(String(budget.content)).toContain(`(${constants.DEFAULT_MAX_STEPS - 1} left)`);
+  expect(String(budget.content)).toContain('Finish with a concrete answer well before the limit');
 
   // the persisted transcript keeps only the real conversation
   const saved = agent.loadChat('ctx-1');
@@ -1373,6 +1377,22 @@ test('sendChat keeps the stable context but advances the budget across tool-loop
   expect(String(model.chats[0]!.messages.at(-1)!.content)).toContain('- Budget: step 1 of');
   expect(String(model.chats[1]!.messages.at(-1)!.content)).toContain('- Budget: step 2 of');
   expect(model.chats[1]!.messages[2]).toEqual({ role: 'user', content: 'hello' });
+  rmSync(engine.work, { recursive: true, force: true });
+});
+
+test('sendChat turns the budget into a final-answer warning near the cap', async () => {
+  const engine = buildTestEngine();
+  const agent = engine.agents['marvin']!;
+  engine.config.settings.memory = false;
+  const model = new CapturingModel(engine, [stopReply('done')]);
+  agent.model = model;
+
+  await agent.sendChat('final-1', 'hello', false, constants.RUN_FINAL_STEPS + 1);
+
+  const budget = model.chats[0]!.messages.at(-1)!;
+  expect(String(budget.content)).toContain(`- Budget: step 1 of ${constants.RUN_FINAL_STEPS + 1}`);
+  expect(String(budget.content)).toContain(`Final ${constants.RUN_FINAL_STEPS} step(s) left`);
+  expect(String(budget.content)).toContain('give your best final answer now');
   rmSync(engine.work, { recursive: true, force: true });
 });
 
